@@ -51,5 +51,5 @@ Routes marked *(owner)* are open decisions, not findings.
 
 ## Ported from upstream (so they drop out when we rebase)
 
-Note links follow moves/renames (#89) · class delete and move cleanup (#91, its tests
+Export/Restore backup (JSON) with preview (#130, from 1.16.0; trimmed: no groups, meetings or note-missing count, no version comparison). Restore never touches `device-settings.json` · Note links follow moves/renames (#89) · class delete and move cleanup (#91, its tests
 pass on 1.15.0) · hide completed/dropped classes (#88) · mobile modal fixes (#92).
