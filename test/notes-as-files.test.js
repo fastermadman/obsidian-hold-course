@@ -195,3 +195,47 @@ test('buildNoteStub: an existing lecture note is migrated into the file body', (
     assert.equal(ownerView(null)._ownsNoteFile(file, { id: 'x', notesLink: 'other.md' }), false);
   });
 }
+
+// #118: one Notes folder, one place for note text.
+{
+  const HoldCoursePlugin = require('./_bootstrap.js');
+  const makePlugin = (data, files = {}) => {
+    const p = Object.create(HoldCoursePlugin.prototype);
+    p.data = data;
+    p.app = {
+      vault: {
+        getAbstractFileByPath: (path) => (path in files ? { path } : null),
+        read: async (f) => files[f.path],
+        adapter: { exists: async (path) => path in files },
+      },
+    };
+    return p;
+  };
+
+  test('_migrateNotesFolder: the fork\'s data.notesFolder fills a blank settings.notesFolder, then goes', () => {
+    const p = makePlugin({ notesFolder: 'My/Notes', settings: {} });
+    assert.equal(p._migrateNotesFolder(), true);
+    assert.equal(p.data.settings.notesFolder, 'My/Notes');
+    assert.equal('notesFolder' in p.data, false);
+    assert.equal(p._migrateNotesFolder(), false);
+  });
+
+  test('_migrateNotesFolder: an already set settings.notesFolder wins', () => {
+    const p = makePlugin({ notesFolder: 'Old', settings: { notesFolder: 'New' } });
+    p._migrateNotesFolder();
+    assert.equal(p.data.settings.notesFolder, 'New');
+  });
+
+  test('noteFilesRoot: blank Notes folder falls back to the fork\'s default', () => {
+    assert.equal(makePlugin({ settings: {} }).noteFilesRoot(), 'HoldCourse/Notes');
+    assert.equal(makePlugin({ settings: { notesFolder: '/A/B/' } }).noteFilesRoot(), 'A/B');
+  });
+
+  test('getNoteText: file body when file-backed, item.notes otherwise', async () => {
+    const files = { 'N/a.md': '---\nhc_lecture_id: "l1"\n---\n\nFrom the file.\n' };
+    const item = { id: 'l1', notes: 'stale', notesLink: 'N/a.md' };
+    assert.equal(await makePlugin({ fileIsTruth: true, settings: {} }, files).getNoteText(item), 'From the file.');
+    assert.equal(await makePlugin({ fileIsTruth: false, settings: {} }, files).getNoteText(item), 'stale');
+    assert.equal(await makePlugin({ fileIsTruth: true, settings: {} }, {}).getNoteText(item), 'stale');
+  });
+}

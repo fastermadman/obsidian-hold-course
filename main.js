@@ -13,6 +13,7 @@ const {
   FuzzySuggestModal,
   AbstractInputSuggest,
   MarkdownRenderChild,
+  MarkdownRenderer,
   Platform,
 } = require('obsidian');
 
@@ -303,6 +304,144 @@ function classFullName(cls) {
 
 function generateId() {
   return Date.now().toString(36) + Math.random().toString(36).substr(2, 5);
+}
+
+// #5b: helpers for "file is truth" resource notes — the note body lives in a
+// vault markdown file Hold Course owns, not in data.json. Kept as pure
+// functions so the parsing/formatting is unit-testable without the app.
+
+// Split a leading `--- ... ---` YAML block off the rest of a note. Returns the
+// block verbatim (trailing newline included, or '') plus the body after it.
+function splitFrontmatter(text) {
+  const m = /^---\r?\n[\s\S]*?\r?\n---\r?\n?/.exec(text || '');
+  if (!m) return { frontmatter: '', body: text || '' };
+  return { frontmatter: m[0], body: (text || '').slice(m[0].length) };
+}
+
+// Make a resource title safe as a filename: drop the characters Obsidian and
+// the common filesystems reject, collapse whitespace, cap the length.
+function sanitizeNoteFilename(name) {
+  const clean = String(name || '')
+    .replace(/[\\/:*?"<>|#^[\]]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 100)
+    .trim();
+  return clean || 'Untitled';
+}
+
+// The initial contents of an auto-created note stub: hc_* frontmatter that
+// ties the file back to its item (id survives a rename/move), an optional
+// wikilink to the source material, then any migrated data.json notes text.
+// idKey picks which kind of item owns the file — resources and (#5b Del B)
+// lectures use the same stub shape, only the id field differs.
+function buildNoteStub(item, classCode, sourceLink, idKey = 'hc_resource_id') {
+  const q = (v) => JSON.stringify(String(v));
+  const fm = ['---', `${idKey}: ${q(item.id)}`, `hc_title: ${q(item.title || '')}`];
+  if (item.author) fm.push(`hc_author: ${q(item.author)}`);
+  if (item.type) fm.push(`hc_type: ${q(item.type)}`);
+  if (item.date) fm.push(`hc_date: ${q(item.date)}`);
+  if (classCode) fm.push(`hc_class: ${q(classCode)}`);
+  fm.push('---', '');
+  let out = fm.join('\n') + '\n';
+  if (sourceLink) out += `Kilde: [[${sourceLink.replace(/\.md$/, '')}]]\n\n`;
+  const body = (item.notes || '').trim();
+  if (body) out += body + '\n';
+  return out;
+}
+
+// #5b Del B / #118: base folder for auto-created note files when the Notes
+// folder setting is blank; each kind (resources, lectures) gets its own
+// subfolder underneath — see createNoteStub. Not the same as a blank Notes
+// folder for Create note, which means the vault root (upstream's meaning).
+const DEFAULT_NOTES_FOLDER = 'HoldCourse/Notes';
+
+// #5b Del A: which resource fields mirror into the note stub's frontmatter.
+// hc_-prefixed so they never collide with a bare `title`/`type` — VIAstudyWiz'
+// material notes use `type:` in a different taxonomy, and resources have no
+// sync path to author/type, so nothing upstream fights us for these keys.
+const RESOURCE_FM_FIELDS = { title: 'hc_title', author: 'hc_author', type: 'hc_type' };
+
+// Write side: merge the resource's fields into a frontmatter object in place.
+// Guarded to our own stubs (hc_resource_id match). Only non-empty values are
+// written; an emptied Hold Course field never deletes a key that's already
+// there (it may exist for the user's own Dataview queries). Returns whether
+// anything changed.
+function mergeResourceFrontmatter(fm, resource) {
+  if (!fm || fm.hc_resource_id !== resource.id) return false;
+  let changed = false;
+  for (const [field, key] of Object.entries(RESOURCE_FM_FIELDS)) {
+    const val = String(resource[field] || '').trim();
+    if (val && fm[key] !== val) { fm[key] = val; changed = true; }
+  }
+  return changed;
+}
+
+// Read side: pull hc_* frontmatter values back onto the resource — once a stub
+// exists, its frontmatter is the source of truth for these fields and the JSON
+// is a read-through cache. Same ownership guard. Returns whether anything
+// changed.
+function applyFrontmatterToResource(fm, resource) {
+  if (!fm || fm.hc_resource_id !== resource.id) return false;
+  let changed = false;
+  for (const [field, key] of Object.entries(RESOURCE_FM_FIELDS)) {
+    const v = fm[key];
+    if (typeof v === 'string' && v.trim() && v !== resource[field]) {
+      resource[field] = v;
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+// Write side wrapper: merge the resource's current fields into its linked stub
+// via the native frontmatter API (no hand-rolled YAML). Silent no-op if there
+// is no linked file or it isn't one of ours — the JSON write already happened,
+// this is the mirror. #5b Del A.
+async function writeResourceFrontmatter(app, resource) {
+  const path = resource.notesLink;
+  if (!path) return;
+  const file = app.vault.getAbstractFileByPath(path);
+  if (!file) return;
+  try {
+    await app.fileManager.processFrontMatter(file, (fm) => {
+      mergeResourceFrontmatter(fm, resource);
+    });
+  } catch (e) {
+    // file vanished or is read-only — the resource JSON still saved fine
+  }
+}
+
+// Note links are stored as plain vault paths (vaultLink, linkedNote,
+// notesLink), so nothing followed a note when it moved. Rewrites every stored
+// path equal to oldPath, or inside it when a folder moved, across all
+// semesters. Returns how many changed. Ported from upstream 1.9.2 (#85),
+// widened to notesLink and exams. A synced second device sees the move as
+// delete + create, so it gets the corrected paths through data.json instead.
+function remapNotePaths(data, oldPath, newPath) {
+  if (!oldPath || !newPath || oldPath === newPath) return 0;
+  const prefix = oldPath + '/';
+  let count = 0;
+  const fix = (obj) => {
+    for (const key of ['vaultLink', 'linkedNote', 'notesLink']) {
+      const p = obj[key];
+      if (!p) continue;
+      const next = p === oldPath ? newPath : p.startsWith(prefix) ? newPath + p.slice(oldPath.length) : null;
+      if (next) { obj[key] = next; count++; }
+    }
+  };
+  for (const sem of (data.semesters || [])) {
+    for (const cls of (sem.classes || [])) {
+      for (const a of (cls.assignments || [])) fix(a);
+      for (const e of (cls.exams || [])) fix(e);
+      for (const lec of (cls.lectures || [])) {
+        fix(lec);
+        for (const a of (lec.assignments || [])) fix(a);
+      }
+    }
+    for (const r of (sem.resources || [])) fix(r);
+  }
+  return count;
 }
 
 // A semester's position on the timeline. null means it has none at all — no
@@ -923,6 +1062,8 @@ function syllabusMarkdown(cls, sem, opts) {
   const textLines = (text, indent) => String(text || '').split(/\r?\n/)
     .map(x => x.trimEnd()).filter(x => x.trim())
     .map(x => indent + x.replace(/^(\s*)#/, '$1\\#') + '  ');
+  // #118: a file-backed note's text is read by the caller (opts.noteTexts: id → text).
+  const noteOf = item => (opts.noteTexts && opts.noteTexts.has(item.id) ? opts.noteTexts.get(item.id) : item.notes);
   const noteLink = path => {
     if (opts.noteExists && !opts.noteExists(path)) return '';
     const p = String(path || '').trim().replace(/\.md$/i, '');
@@ -937,12 +1078,12 @@ function syllabusMarkdown(cls, sem, opts) {
     if (e.item.professorName && e.item.professorName !== cls.professorName) own.push(e.item.professorName);
     if (own.length) L.push(own.join(' · ') + '  ');
     if (opts.noteTitles && noteLink(e.item.vaultLink)) L.push(`Notes: ${noteLink(e.item.vaultLink)}  `);
-    if (opts.keyConcepts) L.push(...textLines(e.item.notes, ''));
+    if (opts.keyConcepts) L.push(...textLines(noteOf(e.item), ''));
   };
   const itemLines = e => {
     let head = e.kind === 'exam' ? `- **${getExamType(e.item)}:** ${titleOf(e.item)}` : `- ${e.item.type || 'Other'}: ${titleOf(e.item)}`;
     if (opts.noteTitles && noteLink(e.item.linkedNote)) head += ` · ${noteLink(e.item.linkedNote)}`;
-    const body = opts.itemNotes ? textLines(e.item.notes, '  ') : [];
+    const body = opts.itemNotes ? textLines(noteOf(e.item), '  ') : [];
     return body.length ? [head + '  ', ...body] : [head];
   };
   // #44 C: Library resources tagged to this class, grouped by role. With no
@@ -4008,7 +4149,11 @@ class HoldCoursePlugin extends Plugin {
   // Returns true if normalizing changed anything that needs writing back.
   // (LiveAQuietLife, 2026-10-03)
   async _loadAndNormalize() {
-    this.data = await this.loadData() || { currentSemesterId: null, semesters: [] };
+    const fresh = await this.loadData() || { currentSemesterId: null, semesters: [] };
+    // #73: no await between this capture and the swap, so a field focused
+    // during the load above is still caught. Restored by the caller's repaint.
+    this._dirtyCarry = this._captureDirtyNotes();
+    this.data = fresh;
     this.data.settings = this.data.settings || {};
     // #13: additive — existing users' settings object already exists, so the
     // `||` above never runs for them. uiScale needs its own explicit check,
@@ -4023,6 +4168,7 @@ class HoldCoursePlugin extends Plugin {
     // Additive migrations: only ever write keys that were absent.
     let changed = mig.settingsDirty || this._migrateSemesters();
     if (this._migrateDataVersion()) changed = true;
+    if (this._migrateNotesFolder()) changed = true; // #118
     const renames = this._migrateTypeClashes();
     if (renames.length) {
       changed = true;
@@ -4112,6 +4258,7 @@ class HoldCoursePlugin extends Plugin {
       await this._recordDiskStamp();
       this.refreshTodayView();
       this.refreshMainView();
+      this._restoreDirtyNotes();
     } finally {
       this._reloading = false;
     }
@@ -4146,11 +4293,29 @@ class HoldCoursePlugin extends Plugin {
     const restored = userEdits ? [] : guardExternalUpdate(this.data, draft, p => exists.get(p) ?? true);
     if (restored.length) console.warn('Hold Course API: restored fields the writer does not own:', restored);
     if (JSON.stringify(draft) !== JSON.stringify(this.data)) {
+      this._dirtyCarry = this._captureDirtyNotes();
       this.data = draft;
       await this.save();
       this.refreshMainView();
+      this._restoreDirtyNotes();
     }
     return { result, restored };
+  }
+
+  // #73: the focused-but-unsaved notes field of every open view, read before a
+  // data swap orphans the entity its blur handler points at.
+  _captureDirtyNotes() {
+    return this.app.workspace.getLeavesOfType(VIEW_TYPE)
+      .map(leaf => leaf.view)
+      .filter(view => view instanceof HoldCourseView)
+      .map(view => ({ view, pending: view._captureDirtyNote() }))
+      .filter(x => x.pending);
+  }
+
+  _restoreDirtyNotes() {
+    const carry = this._dirtyCarry || [];
+    this._dirtyCarry = null;
+    for (const { view, pending } of carry) view._restoreDirtyNote(pending);
   }
 
   async activateView() {
@@ -4248,7 +4413,7 @@ class HoldCoursePlugin extends Plugin {
     }
   }
 
-  // #49: note links are stored as plain path text — lec.vaultLink,
+  // #49: note links are stored as plain path text — lec.vaultLink, lec.notesLink (#118),
   // assignment.linkedNote (class-level and lecture-nested), resource.vaultLink
   // — so nothing followed a note when it moved, and the link died with
   // "Note not found in vault". This rewrites every stored path that matched
@@ -4270,18 +4435,13 @@ class HoldCoursePlugin extends Plugin {
       if (p.startsWith(prefix)) return newPath + p.slice(oldPath.length);
       return null;
     };
-    let count = 0;
+    let count = remapNotePaths({ semesters: this.data.semesters }, oldPath, newPath);
     const fix = (obj, key) => {
       const next = remap(obj[key]);
       if (next) { obj[key] = next; count++; }
     };
     for (const sem of (this.data.semesters || [])) {
-      for (const cls of (sem.classes || [])) {
-        fix(cls, 'syllabusNote'); // #44
-        for (const lec of (cls.lectures || [])) fix(lec, 'vaultLink');
-        for (const a of this._allClassAssignments(cls)) fix(a, 'linkedNote');
-      }
-      for (const r of (sem.resources || [])) fix(r, 'vaultLink');
+      for (const cls of (sem.classes || [])) fix(cls, 'syllabusNote'); // #44
     }
     // #75: meeting notes. Groups live outside semesters.
     for (const group of (this.data.groups || [])) {
@@ -4932,6 +5092,121 @@ class HoldCoursePlugin extends Plugin {
     }
   }
 
+  // ─── #118 notes as vault files (fileIsTruth) ────────────────────────────
+
+  // Opt-in, stored in data.json (not device-settings.json): the note files sync
+  // between devices, so the decision has to travel with them.
+  get fileIsTruth() { return this.data.fileIsTruth === true; }
+
+  // The one Notes folder (#118). Blank means the vault root for Create note
+  // (upstream's meaning); the auto-created note files fall back to
+  // DEFAULT_NOTES_FOLDER so an owner who never set the fork's own folder keeps
+  // landing in the same place.
+  noteFilesRoot() {
+    return this.notesFolder() || DEFAULT_NOTES_FOLDER;
+  }
+
+  // The fork kept its folder at data.notesFolder; upstream keeps it at
+  // settings.notesFolder. One setting: lift the old value across when the new
+  // one is blank, then drop the old key. Returns whether anything changed.
+  _migrateNotesFolder() {
+    if (!Object.prototype.hasOwnProperty.call(this.data, 'notesFolder')) return false;
+    const old = String(this.data.notesFolder || '').trim();
+    if (old && !String(this.data.settings.notesFolder || '').trim()) this.data.settings.notesFolder = old;
+    delete this.data.notesFolder;
+    return true;
+  }
+
+  // Same stale-index guard as openVaultNote: a just-synced file can be real on
+  // disk but missing from Obsidian's in-memory index. Returns the TFile or null.
+  async resolveNoteFile(path) {
+    if (!path) return null;
+    let file = this.app.vault.getAbstractFileByPath(path);
+    if (!file && await this.app.vault.adapter.exists(path)) {
+      try {
+        await this.app.vault.adapter.reconcileFile(path, path, false);
+        file = this.app.vault.getAbstractFileByPath(path);
+      } catch (e) {
+        // private API — treat as not-yet-indexed
+      }
+    }
+    return file;
+  }
+
+  // The text of an item's notes, wherever they live: the body of its note file
+  // when file-backed (frontmatter left out), else item.notes. Exporters call
+  // this instead of reading item.notes, which is '' once a file owns the note.
+  async getNoteText(item) {
+    if (this.fileIsTruth && item && item.notesLink) {
+      const file = await this.resolveNoteFile(item.notesLink);
+      if (file) {
+        try { return splitFrontmatter(await this.app.vault.read(file)).body.trim(); } catch (e) { /* fall through */ }
+      }
+    }
+    return (item && item.notes) || '';
+  }
+
+  // Replace the note body, leaving any frontmatter block untouched.
+  async writeNoteBody(file, newBody) {
+    await this.app.vault.process(file, (data) => {
+      const fm = splitFrontmatter(data).frontmatter;
+      const head = fm ? fm.trimEnd() + '\n\n' : '';
+      return head + newBody.replace(/^\s*\n/, '').trimEnd() + '\n';
+    });
+  }
+
+  // spec: { idKey, subfolder, classCode, sourceLink, filename }. Never
+  // overwrites: a taken name gets " (2)", " (3)"…
+  async createNoteStub(item, spec) {
+    const root = this.noteFilesRoot();
+    const folder = `${root}/${spec.subfolder}`;
+    await this._ensureFolder(folder);
+    const base = sanitizeNoteFilename(spec.filename);
+    let path = `${folder}/${base}.md`;
+    for (let n = 2; await this.app.vault.adapter.exists(path); n++) {
+      path = `${folder}/${base} (${n}).md`;
+    }
+    await this.app.vault.create(path, buildNoteStub(item, spec.classCode, spec.sourceLink, spec.idKey));
+    item.notesLink = path;
+    item.notes = ''; // migrated into the file — file is truth now
+    await this.save();
+    return path;
+  }
+
+  // Copy class (#118): a copied lecture or resource still points at the
+  // original's note file. Give each its own copy, stamped with the copy's id,
+  // so editing one never touches the other. A file already stamped with the
+  // item's own id is left alone, which makes this safe to run twice.
+  async copyNoteFiles(cls, targetSem) {
+    if (!this.fileIsTruth) return;
+    const items = [
+      ...(cls.lectures || []).map(item => ({ item, idKey: 'hc_lecture_id' })),
+      ...(targetSem.resources || [])
+        .filter(r => (r.classIds || []).includes(cls.id))
+        .map(item => ({ item, idKey: 'hc_resource_id' })),
+    ];
+    for (const { item, idKey } of items) {
+      if (!item.notesLink) continue;
+      try {
+        const src = await this.resolveNoteFile(item.notesLink);
+        if (!src) { item.notesLink = ''; continue; }
+        const fm = this.app.metadataCache.getFileCache(src)?.frontmatter;
+        if (fm && fm[idKey] === item.id) continue;
+        const text = await this.app.vault.read(src);
+        const stamped = text.replace(new RegExp(`^${idKey}: .*$`, 'm'), `${idKey}: ${JSON.stringify(String(item.id))}`);
+        const base = src.path.replace(/\.md$/, '').replace(/ \(\d+\)$/, '');
+        let path = `${base} (2).md`;
+        for (let n = 3; await this.app.vault.adapter.exists(path); n++) path = `${base} (${n}).md`;
+        await this.app.vault.create(path, stamped);
+        item.notesLink = path;
+      } catch (e) {
+        console.error('Hold Course: copy note file', e);
+        item.notesLink = ''; // the copy starts without a file rather than sharing the original's
+      }
+    }
+    await this.save();
+  }
+
   // ─── 1.14.0 lecture and assignment notes (#74) ──────────────────────────
 
   // Whether a saved link points at nothing, for every screen that shows one.
@@ -5142,7 +5417,9 @@ class HoldCoursePlugin extends Plugin {
       const folder = this.syllabusFolder();
       if (folder && !this.app.vault.getAbstractFileByPath(folder)) await this.app.vault.createFolder(folder);
       const noteText = await this.readSyllabusNote(cls);
-      const content = syllabusMarkdown(cls, sem, { ...opts, scale: getGradeScale(this, cls), noteText, noteExists: (p) => !this.noteIsMissing(p) });
+      const noteTexts = new Map();
+      for (const lec of (cls.lectures || [])) noteTexts.set(lec.id, await this.getNoteText(lec)); // #118
+      const content = syllabusMarkdown(cls, sem, { ...opts, noteTexts, scale: getGradeScale(this, cls), noteText, noteExists: (p) => !this.noteIsMissing(p) });
       let path = this.syllabusPath(cls);
       let file = this.app.vault.getAbstractFileByPath(path);
       // Never overwrite the syllabus note itself.
@@ -5358,7 +5635,7 @@ class HoldCoursePlugin extends Plugin {
       lec.id = generateId();
       lec.status = 'not-started';
       lec.date = moveDate(lec.date);
-      if (!keepNotes) { lec.notes = ''; lec.vaultLink = ''; }
+      if (!keepNotes) { lec.notes = ''; lec.vaultLink = ''; lec.notesLink = ''; }
       for (const a of (lec.assignments || [])) resetAssignment(a);
     }
     for (const a of (cls.assignments || [])) resetAssignment(a);
@@ -5390,7 +5667,7 @@ class HoldCoursePlugin extends Plugin {
         // 2026-10-29: a reminder ("find a copy") belongs to one term; My copy
         // is kept, since you usually still have the book.
         delete copy.reminder;
-        if (!keepNotes) { copy.vaultLink = ''; copy.notes = ''; }
+        if (!keepNotes) { copy.vaultLink = ''; copy.notes = ''; copy.notesLink = ''; }
         target.resources.push(copy);
         idMap.set(r.id, copy.id);
       }
@@ -5846,7 +6123,19 @@ class HoldCourseSettingTab extends PluginSettingTab {
       }));
     };
     new Setting(containerEl).setName('Notes').setHeading();
-    text('Notes folder', 'Where Create note saves new notes, in a subfolder for each class or group. Leave blank for the top of the vault.', 'notesFolder', 'Vault root');
+    text('Notes folder', 'Where Create note saves new notes, in a subfolder for each class or group. Leave blank for the top of the vault. Notes kept as files (below) go in Readings/ and Lectures/ under it, or under HoldCourse/Notes when this is blank.', 'notesFolder', 'Vault root');
+    // #5b / #118: opt-in. Stored in data.json (not device-settings.json): the
+    // note files sync between devices, so this decision has to travel with them.
+    new Setting(containerEl)
+      .setName('Notes as vault files')
+      .setDesc('Keep each reading\'s and lecture\'s notes in their own Markdown file instead of inside the plugin\'s data. The file is the source of truth; existing notes are moved into it the first time you edit. Hold Course only ever writes files it created itself.')
+      .addToggle(t => t
+        .setValue(this.plugin.fileIsTruth)
+        .onChange(async v => {
+          this.plugin.data.fileIsTruth = v;
+          await this.plugin.save();
+          this.plugin.refreshAllViews();
+        }));
     text('Lecture note name', 'Fill-ins: {code}, {class}, {n} (lecture number), {title}, {date}.', 'lectureNoteName', NOTE_NAME_DEFAULTS.lecture);
     text('Assignment note name', 'Same fill-ins. {n} is the number of the assignment\'s lecture, if it has one.', 'assignmentNoteName', NOTE_NAME_DEFAULTS.assignment);
     template('Lecture template', 'A note to copy for new lecture notes. Hold Course fills in {{title}}, {{code}}, {{class}}, {{n}}, {{date}}, and {{professor}}, and leaves everything else, such as Templater code, as written. Leave blank for a short default with course, lecture, date, and type properties.', 'lectureTemplate');
@@ -6255,6 +6544,88 @@ class HoldCourseView extends ItemView {
     return this.plugin.getCurrentSemester();
   }
 
+  // #73: text typed into a notes field must survive a repaint and a data swap.
+  // _flushFocusedNote() blurs the field before contentEl.empty() (which does
+  // not fire blur). _captureDirtyNote()/_restoreDirtyNote() carry the one
+  // focused JSON-backed field across a swap of plugin.data: read the pending
+  // text before, re-resolve the entity in the fresh graph after. File-backed
+  // notes write to the vault, not plugin.data, so a swap never touches them.
+
+  _focusedNoteEl() {
+    return this.contentEl
+      ? this.contentEl.querySelector('textarea.hc-lecture-notes:focus')
+      : null;
+  }
+
+  _flushFocusedNote() {
+    const el = this._focusedNoteEl();
+    if (el) el.blur();
+  }
+
+  // The JSON-backed notes field on the current screen as { obj, key }, or
+  // null when the screen's note is file-backed or can't be resolved. Reads
+  // live plugin.data on every call, so it is valid on either side of a swap.
+  _resolveNoteTarget() {
+    const sem = this._getViewedSemester();
+    if (!sem) return null;
+    const cls = (sem.classes || []).find(c => c.id === this.currentClassId);
+    const fileMode = this.plugin.data.fileIsTruth === true;
+    switch (this.screen) {
+      case 'assignment': {
+        if (!cls) return null;
+        const r = this.plugin.findAssignment(sem.id, cls.id, this.currentAssignmentId);
+        return r ? { obj: r.assignment, key: 'notes' } : null;
+      }
+      case 'exam': {
+        if (!cls) return null;
+        const exam = this.plugin.findExam(sem.id, cls.id, this.currentExamId);
+        return exam ? { obj: exam, key: 'notes' } : null;
+      }
+      case 'lecture': {
+        if (fileMode || !cls) return null; // file-backed: written straight to the vault
+        const lec = (cls.lectures || []).find(l => l.id === this.currentLectureId);
+        return lec ? { obj: lec, key: 'notes' } : null;
+      }
+      case 'resource': {
+        if (fileMode) return null;
+        const res = this.plugin.findResource(sem.id, this.currentResourceId);
+        return res ? { obj: res, key: 'notes' } : null;
+      }
+      default:
+        return null;
+    }
+  }
+
+  _captureDirtyNote() {
+    const el = this._focusedNoteEl();
+    if (!el) return null;
+    const target = this._resolveNoteTarget();
+    if (!target) return null;                                      // file-backed: nothing to carry
+    if ((target.obj[target.key] || '') === el.value) return null;  // unchanged since last blur
+    return {
+      screen: this.screen,
+      value: el.value,
+      selStart: el.selectionStart,
+      selEnd: el.selectionEnd,
+    };
+  }
+
+  _restoreDirtyNote(pending) {
+    if (!pending || this.screen !== pending.screen) return;        // navigated away during the reload
+    const target = this._resolveNoteTarget();
+    if (!target) return;
+    if ((target.obj[target.key] || '') === pending.value) return;  // fresh data already matches
+    target.obj[target.key] = pending.value;
+    this.plugin.save();
+    const el = this._focusedNoteEl()
+      || (this.contentEl && this.contentEl.querySelector('textarea.hc-lecture-notes'));
+    if (el) {
+      el.value = pending.value;
+      el.focus();
+      try { el.setSelectionRange(pending.selStart, pending.selEnd); } catch (e) { /* detached */ }
+    }
+  }
+
   // Whether the current screen shows a link to this path.
   _showsNote(path) {
     if (this.screen === 'group') {
@@ -6355,6 +6726,8 @@ class HoldCourseView extends ItemView {
     this._closeCalPopover();
     if (this._filterDropdown) this._filterDropdown.close();
 
+    // #73: empty() does not fire blur, so a focused notes field would lose its text.
+    this._flushFocusedNote();
     this.contentEl.empty();
     // #40: contentEl (view-content) can carry leftover scrollTop from
     // whatever was scrolled previously — it has no intentional scroll state
@@ -7865,13 +8238,7 @@ class HoldCourseView extends ItemView {
 
     // Notes section
     content.createDiv({ cls: 'hc-lecture-section-label', text: 'Key Concepts & Lesson Goal' });
-    const textarea = content.createEl('textarea', { cls: 'hc-lecture-notes' });
-    textarea.value = lec.notes || '';
-    textarea.placeholder = 'Add notes, key concepts, or lesson goals…';
-    textarea.addEventListener('blur', () => {
-      lec.notes = textarea.value;
-      this.plugin.save();
-    });
+    this._renderLectureNote(content, lec, cls);
 
     // Vault link section
     content.createDiv({ cls: 'hc-lecture-section-label', text: 'Lecture Notes' });
@@ -8512,13 +8879,7 @@ class HoldCourseView extends ItemView {
 
     // Notes
     content.createDiv({ cls: 'hc-lecture-section-label', text: 'Notes' });
-    const textarea = content.createEl('textarea', { cls: 'hc-lecture-notes' });
-    textarea.value = assignment.notes || '';
-    textarea.placeholder = 'Add notes…';
-    textarea.addEventListener('blur', () => {
-      assignment.notes = textarea.value;
-      this.plugin.save();
-    });
+    this._renderClickToEditNote(content, assignment, 'notes', 'Add notes…');
 
     // Grade (not Reading, and only if the class tracks grades — #9 gate
     // mirrors the Linked Book gate just below, opposite condition, same
@@ -9069,13 +9430,7 @@ class HoldCourseView extends ItemView {
 
     // Notes
     content.createDiv({ cls: 'hc-lecture-section-label', text: 'Notes' });
-    const textarea = content.createEl('textarea', { cls: 'hc-lecture-notes' });
-    textarea.value = exam.notes || '';
-    textarea.placeholder = 'Study scope, topics to review, location…';
-    textarea.addEventListener('blur', () => {
-      exam.notes = textarea.value;
-      this.plugin.save();
-    });
+    this._renderClickToEditNote(content, exam, 'notes', 'Study scope, topics to review, location…');
 
     // Grade — #12: hidden entirely for a self-study/audited class.
     if (isClassGraded(cls)) {
@@ -9254,6 +9609,8 @@ class HoldCourseView extends ItemView {
     if (!cls) { this.navigate('dashboard'); return; }
     const resource = this.plugin.findResource(sem.id, this.currentResourceId);
     if (!resource) { this.currentTab = 'Library'; this.navigate('class', cls.id); return; }
+
+    this._syncResourceFromNoteFrontmatter(resource);
 
     const color = getColor(cls.colorIndex);
 
@@ -9475,13 +9832,221 @@ class HoldCourseView extends ItemView {
 
     // Notes
     content.createDiv({ cls: 'hc-lecture-section-label', text: 'Notes' });
-    const textarea = content.createEl('textarea', { cls: 'hc-lecture-notes' });
-    textarea.value = resource.notes || '';
-    textarea.placeholder = 'Add notes…';
-    textarea.addEventListener('blur', () => {
-      resource.notes = textarea.value;
-      this.plugin.save();
+    this._renderResourceNote(content, resource, sem);
+  }
+
+  // #5a: show a note field as rendered Markdown; click it (or its empty-state
+  // placeholder) to drop into a raw textarea, blur to save and re-render.
+  // Reads/writes obj[key] in place — same contract as the plain textarea it
+  // replaces, so callers still just this.plugin.save() nothing extra.
+  _renderClickToEditNote(container, obj, key, placeholder) {
+    const wrap = container.createDiv('hc-note-edit');
+    // The mouse-up that blurs the textarea also fires a `click`, and it
+    // usually lands on the fresh preview box sitting in the same spot —
+    // without this guard the field bounces straight back into edit mode and
+    // never appears rendered until the screen is re-navigated. Armed on
+    // blur, consumed by that trailing click; the setTimeout clears it for
+    // the case where the click landed elsewhere (button, Tab-away), which
+    // runs after the trailing click in the same UI-event turn.
+    let swallowNextClick = false;
+
+    const showEditor = () => {
+      wrap.empty();
+      const ta = wrap.createEl('textarea', { cls: 'hc-lecture-notes' });
+      ta.value = obj[key] || '';
+      ta.placeholder = placeholder;
+      ta.addEventListener('blur', () => {
+        obj[key] = ta.value;
+        this.plugin.save();
+        swallowNextClick = true;
+        setTimeout(() => { swallowNextClick = false; }, 0);
+        showPreview();
+      });
+      ta.focus();
+      ta.setSelectionRange(ta.value.length, ta.value.length);
+    };
+
+    const showPreview = () => {
+      wrap.empty();
+      const val = obj[key] || '';
+      const preview = wrap.createDiv({
+        cls: val.trim() ? 'hc-note-preview' : 'hc-note-preview hc-note-preview--empty',
+        attr: { 'aria-label': 'Click to edit notes' },
+      });
+      if (val.trim()) {
+        MarkdownRenderer.render(this.app, val, preview, '', this);
+      } else {
+        preview.setText(placeholder);
+      }
+      preview.addEventListener('click', (evt) => {
+        if (swallowNextClick) { swallowNextClick = false; return; }
+        // Let clicks on rendered links/checkboxes act normally instead of
+        // yanking the reader into edit mode.
+        if (evt.target.closest('a, input')) return;
+        showEditor();
+      });
+    };
+
+    showPreview();
+  }
+
+  // #5b: resource Notes when "file is truth" is on. The body lives in a vault
+  // markdown file Hold Course auto-creates and owns (hc_* frontmatter); this
+  // reads it on open and writes it back on blur — no vault-modify watcher, so
+  // it stays loop-safe by construction. Legacy mode (notes as a data.json
+  // string) falls straight through to _renderClickToEditNote unchanged.
+  //
+  // ponytail: this parallels _renderClickToEditNote's editor/preview/
+  // swallow-click dance rather than sharing it — that helper is on the working
+  // #5a path for lectures/assignments/exams. #5b session 2 moves those onto
+  // file-backed notes too; unify the two then, not now.
+  _renderResourceNote(container, resource, sem) {
+    if (!this.plugin.fileIsTruth) {
+      this._renderClickToEditNote(container, resource, 'notes', 'Add notes…');
+      return;
+    }
+    const cls = (sem.classes || []).find(c => (resource.classIds || []).includes(c.id));
+    this._renderFileNote(container, resource, {
+      idKey: 'hc_resource_id',
+      subfolder: 'Readings',
+      classCode: cls ? cls.code : '',
+      sourceLink: resource.vaultLink || '',
+      filename: resource.title,
+      placeholder: 'Add notes…',
     });
+  }
+
+  // #5b Del B: lecture notes on the same file model. lec.vaultLink stays the
+  // sync-owned [NOTE] stub (it carries the preparation checkboxes), so it is
+  // the source link here, exactly like a resource's material note. The
+  // teacher's text no longer lives in lec.notes at all — viastudywiz#172 moved
+  // it to the sync-owned lec.description, rendered read-only above this.
+  _renderLectureNote(container, lec, cls) {
+    if (!this.plugin.fileIsTruth) {
+      const textarea = container.createEl('textarea', { cls: 'hc-lecture-notes' });
+      textarea.value = lec.notes || '';
+      textarea.placeholder = 'Add notes, key concepts, or lesson goals…';
+      textarea.addEventListener('blur', () => {
+        lec.notes = textarea.value;
+        this.plugin.save();
+      });
+      return;
+    }
+    this._renderFileNote(container, lec, {
+      idKey: 'hc_lecture_id',
+      subfolder: 'Lectures',
+      classCode: cls ? cls.code : '',
+      sourceLink: lec.vaultLink || '',
+      filename: lec.date ? `${lec.date} ${lec.title}` : lec.title,
+      placeholder: 'Add notes, key concepts, or lesson goals…',
+    });
+  }
+
+  // The shared file-backed note widget. `spec` says which frontmatter id key
+  // owns the file, what to seed a new stub with, and what the empty state
+  // reads — everything else is identical for resources and lectures.
+  _renderFileNote(container, item, spec) {
+    const wrap = container.createDiv('hc-note-edit');
+    let swallowNextClick = false;
+    const armSwallow = () => {
+      swallowNextClick = true;
+      setTimeout(() => { swallowNextClick = false; }, 0);
+    };
+
+    const showEditor = (file, body) => {
+      wrap.empty();
+      const ta = wrap.createEl('textarea', { cls: 'hc-lecture-notes' });
+      ta.value = body;
+      ta.placeholder = spec.placeholder;
+      ta.addEventListener('blur', async () => {
+        armSwallow();
+        await this.plugin.writeNoteBody(file, ta.value);
+        if (wrap.isConnected) render();
+      });
+      ta.focus();
+      ta.setSelectionRange(ta.value.length, ta.value.length);
+    };
+
+    // #74: every await below can outlive this widget — a view re-render
+    // empties contentEl and detaches `wrap`. Painting into a detached node
+    // is invisible, so bail instead; the re-render built its own widget.
+    const render = async () => {
+      wrap.empty();
+      const file = await this.plugin.resolveNoteFile(item.notesLink || '');
+      if (!wrap.isConnected) return;
+
+      // No file yet: click the placeholder to create the stub and drop into it.
+      if (!file) {
+        const preview = wrap.createDiv({
+          cls: 'hc-note-preview hc-note-preview--empty',
+          attr: { 'aria-label': 'Click to create a note file' },
+        });
+        preview.setText(spec.placeholder);
+        preview.addEventListener('click', async () => {
+          if (swallowNextClick) { swallowNextClick = false; return; }
+          await this.plugin.createNoteStub(item, spec);
+          if (wrap.isConnected) render();
+        });
+        return;
+      }
+
+      let raw = '';
+      try { raw = await this.app.vault.read(file); } catch (e) { raw = ''; }
+      if (!wrap.isConnected) return;
+      const body = splitFrontmatter(raw).body.trim();
+      const owned = this._ownsNoteFile(file, item, spec.idKey);
+
+      const preview = wrap.createDiv({
+        cls: body ? 'hc-note-preview' : 'hc-note-preview hc-note-preview--empty',
+        attr: { 'aria-label': owned ? 'Click to edit notes' : 'Open in Obsidian to edit' },
+      });
+      if (body) {
+        MarkdownRenderer.render(this.app, body, preview, item.notesLink, this);
+      } else {
+        preview.setText(spec.placeholder);
+      }
+
+      // Idempotency rule: Hold Course never writes a file it didn't create.
+      // A linked note without our hc_resource_id is read-only here.
+      if (!owned) {
+        wrap.createDiv({
+          cls: 'hc-note-foreign-hint',
+          text: 'Linked file not created by Hold Course — open it in Obsidian to edit.',
+        });
+        return;
+      }
+
+      preview.addEventListener('click', (evt) => {
+        if (swallowNextClick) { swallowNextClick = false; return; }
+        if (evt.target.closest('a, input')) return;
+        showEditor(file, body);
+      });
+    };
+
+    render();
+  }
+
+  // #67: the frontmatter id is the primary check — it's what the stub was
+  // stamped with, and it survives renames/moves. The notesLink-path match is
+  // only the fallback for a file whose frontmatter isn't indexed yet (or has
+  // no id at all). Path-first let two records share one file.
+  _ownsNoteFile(file, item, idKey = 'hc_resource_id') {
+    if (!file) return false;
+    const fm = this.app.metadataCache.getFileCache(file)?.frontmatter;
+    if (fm && fm[idKey]) return fm[idKey] === item.id;
+    return !!item.notesLink && item.notesLink === file.path;
+  }
+
+  // #5b Del A read path: when the resource screen opens, pull hc_* values from
+  // the linked stub's frontmatter onto the resource. Sync + best-effort — if
+  // the file isn't in Obsidian's index yet, the next open catches it. No vault
+  // watcher, so there's nothing reactive to loop on.
+  _syncResourceFromNoteFrontmatter(resource) {
+    if (!this.plugin.fileIsTruth || !resource.notesLink) return;
+    const file = this.app.vault.getAbstractFileByPath(resource.notesLink);
+    if (!file) return;
+    const fm = this.app.metadataCache.getFileCache(file)?.frontmatter;
+    if (applyFrontmatterToResource(fm, resource)) this.plugin.save();
   }
 
   // ─── Assignments (global) ─────────────────────────────────────────────────
@@ -12232,7 +12797,7 @@ class CopyClassModal extends Modal {
     updatePreview();
   }
 
-  _copy() {
+  async _copy() {
     if (this.dateMode === 'shift' && !this.newStartDate) {
       new Notice('Pick a new start date, or choose Clear dates.');
       return;
@@ -12244,6 +12809,7 @@ class CopyClassModal extends Modal {
       keepNotes: this.keepNotes,
     });
     if (copy) {
+      if (this.keepNotes) await this.plugin.copyNoteFiles(copy, target); // #118
       this.onCopy();
       new Notice(`"${classLabel(copy)}" copied to ${target ? target.name : 'the selected semester'}.`);
     }
@@ -14526,6 +15092,8 @@ class EditResourceModal extends Modal {
       vaultLink: this.formData.vaultLink.trim(),
       url: this.formData.url.trim(),
     });
+    // #5b Del A: mirror title/author/type into the linked stub's frontmatter.
+    if (this.plugin.fileIsTruth) writeResourceFrontmatter(this.app, this.resource);
     this.onSave();
     this.close();
   }
