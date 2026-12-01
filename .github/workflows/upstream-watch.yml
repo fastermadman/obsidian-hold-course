@@ -16,6 +16,7 @@ jobs:
       - name: Look for a new upstream release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }} # the script adds an "upstream" remote; without this gh may target it
         run: |
           git config user.name "upstream-watch"
           git config user.email "upstream-watch@users.noreply.github.com"
