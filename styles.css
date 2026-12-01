@@ -4262,3 +4262,20 @@ body.is-mobile .hc-modal .hc-setting-wide-desc .setting-item-info { flex: 1 1 au
 .hc-courses-group-name { font-size: 13px; font-weight: 500; min-width: 0; overflow-wrap: anywhere; }
 .hc-courses-group-cell { font-size: 12px; color: var(--text-muted); min-width: 0; }
 body.is-phone .hc-courses-group-row { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+
+/* #41: time/location/instructor line under a lecture's date. The tight date
+   margin applies only when this line follows. */
+.hc-lecture-detail-date--tight { margin-bottom: 4px; }
+.hc-lecture-detail-meta {
+  font-size: 13px;
+  color: var(--text-muted);
+  margin-bottom: 20px;
+}
+
+/* #41: plain hint under an override field (not a warning). */
+.hc-modal-hint {
+  font-size: 11px;
+  color: var(--text-faint);
+  margin: -6px 0 12px 0;
+  line-height: 1.4;
+}
