@@ -1,5 +1,7 @@
 # Hold Course
 
+> This is a fork of [LiveAQuietLife/obsidian-hold-course](https://github.com/LiveAQuietLife/obsidian-hold-course) (MIT), carried as a patch stack on upstream's latest release (see `FORK.md`), published as plugin id `its-hold-course` so it can live next to the original. Install via BRAT: `FasterMadman/obsidian-hold-course`.
+
 Always know where you are.
 
 ---
