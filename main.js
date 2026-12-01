@@ -14172,4 +14172,44 @@ GroupMeetingModal.prototype._renderFooter   = _renderFooter;
 
 module.exports = HoldCoursePlugin;
 
+// FORK: test hooks (#82). Obsidian only uses the default export; these are
+// attached so pure logic can be unit-tested without starting the app. See test/.
+// Every name is guarded with typeof, so this block never changes when a feature
+// commit adds or removes a function: a name not present on the stack yet is
+// undefined, and its test stays red until that feature is re-applied (#114-#119).
+Object.assign(module.exports, {
+  CURRENT_DATA_VERSION: typeof CURRENT_DATA_VERSION !== 'undefined' ? CURRENT_DATA_VERSION : undefined,
+  EXTERNAL_API_VERSION: typeof EXTERNAL_API_VERSION !== 'undefined' ? EXTERNAL_API_VERSION : undefined,
+  guardExternalUpdate: typeof guardExternalUpdate !== 'undefined' ? guardExternalUpdate : undefined,
+  openVaultNote: typeof openVaultNote !== 'undefined' ? openVaultNote : undefined,
+  ConfirmReloadModal: typeof ConfirmReloadModal !== 'undefined' ? ConfirmReloadModal : undefined,
+  getGlobalAssignments: typeof getGlobalAssignments !== 'undefined' ? getGlobalAssignments : undefined,
+  getAllDeadlineItems: typeof getAllDeadlineItems !== 'undefined' ? getAllDeadlineItems : undefined,
+  remapNotePaths: typeof remapNotePaths !== 'undefined' ? remapNotePaths : undefined,
+  getAssignmentOpenPath: typeof getAssignmentOpenPath !== 'undefined' ? getAssignmentOpenPath : undefined,
+  getLecturesDisplayed: typeof getLecturesDisplayed !== 'undefined' ? getLecturesDisplayed : undefined,
+  getLectureAssignmentSections: typeof getLectureAssignmentSections !== 'undefined' ? getLectureAssignmentSections : undefined,
+  HoldCourseView: typeof HoldCourseView !== 'undefined' ? HoldCourseView : undefined,
+  normalizeSettings: typeof normalizeSettings !== 'undefined' ? normalizeSettings : undefined,
+  splitFrontmatter: typeof splitFrontmatter !== 'undefined' ? splitFrontmatter : undefined,
+  sanitizeNoteFilename: typeof sanitizeNoteFilename !== 'undefined' ? sanitizeNoteFilename : undefined,
+  buildNoteStub: typeof buildNoteStub !== 'undefined' ? buildNoteStub : undefined,
+  mergeResourceFrontmatter: typeof mergeResourceFrontmatter !== 'undefined' ? mergeResourceFrontmatter : undefined,
+  applyFrontmatterToResource: typeof applyFrontmatterToResource !== 'undefined' ? applyFrontmatterToResource : undefined,
+  getLectureMeeting: typeof getLectureMeeting !== 'undefined' ? getLectureMeeting : undefined,
+  getLectureLocation: typeof getLectureLocation !== 'undefined' ? getLectureLocation : undefined,
+  getLectureProfessor: typeof getLectureProfessor !== 'undefined' ? getLectureProfessor : undefined,
+  validateLectureTime: typeof validateLectureTime !== 'undefined' ? validateLectureTime : undefined,
+  calLegendFilterPasses: typeof calLegendFilterPasses !== 'undefined' ? calLegendFilterPasses : undefined,
+  markClassRuns: typeof markClassRuns !== 'undefined' ? markClassRuns : undefined,
+  typeIcon: typeof typeIcon !== 'undefined' ? typeIcon : undefined,
+  statusIcon: typeof statusIcon !== 'undefined' ? statusIcon : undefined,
+  cycleStatus: typeof cycleStatus !== 'undefined' ? cycleStatus : undefined,
+  classIconRenderKind: typeof classIconRenderKind !== 'undefined' ? classIconRenderKind : undefined,
+  ASSIGNMENT_TYPES: typeof ASSIGNMENT_TYPES !== 'undefined' ? ASSIGNMENT_TYPES : undefined,
+  isWeekendDate: typeof isWeekendDate !== 'undefined' ? isWeekendDate : undefined,
+  getISOWeekNumber: typeof getISOWeekNumber !== 'undefined' ? getISOWeekNumber : undefined,
+  parseBulkLectures: typeof parseBulkLectures !== 'undefined' ? parseBulkLectures : undefined,
+});
+
 /* nosourcemap */
