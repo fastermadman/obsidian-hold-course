@@ -6,6 +6,12 @@
   flex-direction: column;
   height: 100%;
   overflow: hidden;
+  /* Obsidian's app.css sets user-select: none on <body> and opts back in only
+     for editable and reading-view content, so a plain ItemView gets no
+     selectable text for free. Decorative user-select: none rules on single
+     elements (.hc-bc-sep, sort headers) still win over this inherited value. */
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 /* --- Toolbar --------------------------------------------------------------- */
@@ -3225,6 +3231,9 @@ body.is-mobile .hc-cal-nav-title {
 /* --- Today Sidebar View ---------------------------------------------------- */
 
 .hc-today-root {
+  /* Sibling of .hc-root, not a child, so it needs its own selectable-text opt-in. */
+  user-select: text;
+  -webkit-user-select: text;
   padding: 12px 10px;
   display: flex;
   flex-direction: column;
