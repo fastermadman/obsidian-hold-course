@@ -4079,6 +4079,23 @@ body.is-mobile.hc-scaled .hc-content {
 /* 1.14.0: Settings tabs. Wrap instead of scrolling sideways on a phone. */
 .hc-settings-tabs { flex-wrap: wrap; overflow: visible; margin-bottom: 16px; }
 .hc-dash-tabs { margin-bottom: 16px; }
+/* #115 (#99): Settings tabs. 40px tap targets; the picked tab differs by
+   weight, a thicker underline and a filled background, not by colour alone,
+   so it still reads in grayscale. No transitions in einkMode. */
+.hc-root .hc-settings-tabs button.hc-tab,
+.hc-settings-tabs button.hc-tab {
+  min-height: 40px;
+  background: none;
+  box-shadow: none;
+  border-radius: 6px 6px 0 0;
+}
+.hc-settings-tabs button.hc-tab--active,
+.hc-settings-tabs button.hc-tab--active:hover {
+  background: var(--background-secondary);
+  font-weight: 700;
+  border-bottom: 3px solid var(--text-normal);
+}
+body.hc-eink .hc-settings-tabs .hc-tab { transition: none; }
 .hc-groups-info {
   display: flex;
   align-items: flex-start;

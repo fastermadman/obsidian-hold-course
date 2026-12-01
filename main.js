@@ -5398,6 +5398,7 @@ class HoldCourseSettingTab extends PluginSettingTab {
     for (const name of Object.keys(tabs)) {
       const btn = tabRow.createEl('button', { cls: 'hc-tab', text: name });
       if (name === this.plugin._settingsTab) btn.addClass('hc-tab--active');
+      btn.setAttribute('aria-pressed', String(name === this.plugin._settingsTab));
       btn.addEventListener('click', () => {
         if (name === this.plugin._settingsTab) return;
         this.plugin._settingsTab = name;
