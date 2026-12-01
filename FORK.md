@@ -10,6 +10,35 @@ easy to find, easy to re-apply, and easy to drop once upstream has it.
 - Plan: carry the fork as a patch stack on top of upstream's latest tag (#104).
 - Review of what to take from upstream, and what to offer back: #85, #103.
 
+## The patch stack (#113)
+
+The fork lives on branch `stack`: upstream's release tag, then our commits, in this order.
+
+1. **Fork-only files** (nothing upstream owns): `test/`, `plans/`, `.github/`, `install.sh`, `CLAUDE.md`, `FORK.md`, `.upstream-seen`, `LICENSE` (owner line added, "LiveAQuietLife" kept), README credit, manifest (`its-hold-course`, version `<upstream>-fm.N`).
+2. **One test-hooks commit**: the `Object.assign(module.exports, {…})` block at the end of `main.js`. Every name is `typeof`-guarded, so the block never changes when a feature adds or removes a function; a name not on the stack yet is `undefined` and its tests stay red.
+3. **One commit per feature** (#114–#119), subject `<area>: … (Refs #N)`, so a feature can be dropped, reordered or offered upstream on its own.
+
+The pre-stack history is kept as tag `fork-legacy-<date>` on the old `main`.
+
+### Taking a new upstream release
+
+```bash
+git config rerere.enabled true                 # once; remembers conflict resolutions
+git fetch upstream --tags
+git branch stack-backup stack                  # cheap undo
+git rebase --onto <new tag> <old tag> stack    # old tag = contents of .upstream-seen
+# resolve per commit, `git rebase --continue`; rerere replays earlier resolutions
+node --check main.js && node --test --test-timeout=20000 test/*.test.js
+echo <new tag> > .upstream-seen && git commit -am "fork: upstream <new tag> seen"
+git push --force-with-lease origin stack
+```
+
+Tests: always pass `--test-timeout=20000`. Until the #66 fix is re-applied, `bulk-lectures-daynum` spins in an unbounded loop (upstream bug, reproduced on 1.15.0) and would hang a plain `node --test`.
+
+### State of the stack on 1.15.0
+
+Tests are red by design until their feature is re-applied. Green: `class-resource-cleanup` (upstream already has it, ported in #91). Per-test status is listed in #113.
+
 Status: **carried** = only in the fork · **pitch** = worth offering upstream ·
 **check** = verify against the newest upstream before keeping.
 Rows below were verified against upstream 1.15.0 in #123 (evidence in the comment
