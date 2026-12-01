@@ -99,6 +99,12 @@ test('api.update(): one save, repaint, restore report, sync-only', async () => {
     vault: { adapter: { exists: async () => true } },
   };
   plugin.saveData = async () => { saves++; };
+  // Stack: save() records the disk stamp and repaints; _reloadBlocked looks at the DOM.
+  let repaints = 0;
+  plugin._recordDiskStamp = async () => {};
+  plugin.refreshTodayView = () => {};
+  plugin.refreshMainView = () => { repaints++; };
+  globalThis.document = { querySelector: () => null, activeElement: null };
   plugin.data = fresh();
   asg(plugin.data, 'asg-read-1').status = 'in-progress';
 
@@ -109,6 +115,7 @@ test('api.update(): one save, repaint, restore report, sync-only', async () => {
   });
   assert.equal(result, 'ok');
   assert.equal(saves, 1);
+  assert.equal(repaints, 1);
   assert.equal(lec(plugin.data).title, 'Opdateret');
   assert.equal(asg(plugin.data, 'asg-read-1').status, 'in-progress');
   assert.equal(restored.length, 1);
@@ -122,4 +129,29 @@ test('api.update(): one save, repaint, restore report, sync-only', async () => {
   assert.deepEqual(edited.restored, []);
   assert.equal(asg(plugin.data, 'asg-read-1').grade, '10', 'userEdits skips the guard');
   assert.equal(EXTERNAL_API_VERSION, 1);
+
+  // A modal open: the swap waits, then gives up instead of writing into orphaned objects.
+  globalThis.document = { querySelector: () => ({}), activeElement: null };
+  const realSetTimeout = globalThis.window?.setTimeout;
+  globalThis.window = { setTimeout: (f) => f() };
+  await assert.rejects(plugin._externalUpdate(() => {}), /dialog or field is open/);
+  globalThis.window = realSetTimeout ? { setTimeout: realSetTimeout } : undefined;
+  delete globalThis.document;
+});
+
+test('guardExternalUpdate leaves top-level data.groups alone (#117)', () => {
+  const before = fresh();
+  before.groups = [{ id: 'grp-1', name: 'Study group', classId: before.semesters[0].classes[0].id, meetings: [{ id: 'm-1', date: '2026-09-01' }] }];
+  const after = structuredClone(before);
+  after.groups[0].name = 'Renamed';
+  after.groups[0].meetings[0].date = '2026-09-02';
+  after.groups.push({ id: 'grp-2', name: 'New' });
+  const restored = guardExternalUpdate(before, after, always);
+  assert.deepEqual(after.groups, before.groups, 'a writer may not touch groups at all');
+  assert.ok(restored.length >= 1);
+
+  const gone = structuredClone(before);
+  gone.groups = [];
+  guardExternalUpdate(before, gone, always);
+  assert.deepEqual(gone.groups, before.groups, 'removing a group is undone');
 });
