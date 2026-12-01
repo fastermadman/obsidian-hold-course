@@ -204,6 +204,9 @@ body.is-phone .hc-breadcrumb:empty {
   /* #40: stops scroll chaining into view-content, which dragged
      .hc-root out of position.  */
   overscroll-behavior-y: contain;
+  /* Lets the grids reflow on the PANE's width via @container, not the window's:
+     a viewport media query can't see a leaf squeezed between sidebars. */
+  container-type: inline-size;
 }
 
 /* --- Dashboard header ------------------------------------------------------ */
@@ -408,6 +411,16 @@ body.is-phone .hc-dash-actions {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
+}
+
+/* Container query, not a viewport media query: a pane can be narrow on any
+   platform (phone, or a desktop leaf squeezed by a sidebar), so this is not
+   gated to .is-mobile. */
+@container (max-width: 480px) {
+  .hc-class-grid,
+  .hc-today-strip {
+    grid-template-columns: 1fr;
+  }
 }
 
 .hc-class-card {
