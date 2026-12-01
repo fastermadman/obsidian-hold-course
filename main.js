@@ -61,6 +61,12 @@ const CAL_KIND_OPTIONS = [
 
 const ASSIGNMENT_TYPES = ['Reading', 'Writing', 'Project', 'Discussion', 'Other'];
 
+// The calendar legend's type dots, and the toggles the legend filter acts on.
+// 'Exam' isn't an assignment type, but the legend groups it with them (both are
+// due dates, not meetings), so it lives here too. A type outside this list
+// (custom types, #62; unknown types from external data, #68) folds into 'Other'.
+const CAL_LEGEND_TYPES = ['Reading', 'Writing', 'Discussion', 'Project', 'Exam', 'Other'];
+
 // Exam types (2026-10-23): built-ins, then the user's own
 // (settings.customExamTypes), A–Z. "Exam" is the default; an exam with no
 // stored type is an Exam, so older data needs no migration. Each type is
@@ -2154,6 +2160,22 @@ function getAllAssignments(semester, activeOnly = false) {
   return all;
 }
 
+// #57: the dashboard "deadline radar" (Overdue / Due today / Coming up) lists
+// assignments, lecture readings AND exams. Lectures are left out on purpose: a
+// lecture is a scheduled event, not a deadline; the calendar owns events.
+// Completed and dropped classes produce nothing (#55), as on every other
+// date-driven surface. `kind` tells the two row shapes apart.
+function getAllDeadlineItems(semester) {
+  const all = getAllAssignments(semester, true).map(a => ({ ...a, kind: 'assignment' }));
+  for (const cls of (semester.classes || [])) {
+    if (isClassInactive(cls)) continue;
+    for (const e of (cls.exams || [])) {
+      all.push({ ...e, kind: 'exam', classId: cls.id, classCode: classLabel(cls), colorIndex: cls.colorIndex });
+    }
+  }
+  return all;
+}
+
 function getNextAssignmentDue(cls) {
   const pending = [];
   for (const a of (cls.assignments || [])) {
@@ -2659,6 +2681,25 @@ function getWeekStartISO(dateISO) {
   const d = new Date(dateISO + 'T12:00:00');
   const daysBack = (d.getDay() + 6) % 7; // Mon = 0
   return addDaysISO(dateISO, -daysBack);
+}
+
+// ISO-8601 week number: week 1 is the week containing the year's first
+// Thursday (equivalently, the Monday-start week containing Jan 4th).
+function getISOWeekNumber(dateISO) {
+  const d = new Date(dateISO + 'T12:00:00');
+  const dayNum = (d.getDay() + 6) % 7; // Mon = 0
+  d.setDate(d.getDate() - dayNum + 3); // nearest Thursday
+  const firstThursday = new Date(d.getFullYear(), 0, 4);
+  const firstThursdayDayNum = (firstThursday.getDay() + 6) % 7;
+  firstThursday.setDate(firstThursday.getDate() - firstThursdayDayNum + 3);
+  return 1 + Math.round((d - firstThursday) / (7 * 86400000));
+}
+
+// Most classes never meet on weekends, so empty Sat/Sun columns are dead space
+// in the calendar. A weekend day WITH something on it still shows.
+function isWeekendDate(d) {
+  const day = d.getDay();
+  return day === 0 || day === 6;
 }
 
 // ─── Groups (#75, 1.15.0) ─────────────────────────────────────────────────
@@ -3269,6 +3310,47 @@ function getCalItemStyle(item) {
   if (item.kind === 'exam')       { const t = getTypeStyle('Exam'); return { color: pillText(t), bg: t.bg }; }
   if (item.kind === 'assignment') { const t = getTypeStyle(item.assignment.type); return { color: pillText(t), bg: t.bg }; }
   return { color: '#666', bg: '#F0F0F0' };
+}
+
+// The type key a calendar item is filtered by. Anything without its own legend
+// dot folds into 'Other', the only toggle the user can actually reach (#68).
+function calItemTypeKey(item) {
+  if (item.kind === 'exam') return 'Exam';
+  const type = item.assignment && item.assignment.type;
+  return CAL_LEGEND_TYPES.includes(type) ? type : 'Other';
+}
+
+// #58: a day's items arrive class-grouped (getItemsForDate loops classes
+// outermost, meetings come last), so a run of >=2 adjacent items sharing a class
+// gets a colour rail down its left edge to read as one block. Returns a
+// parallel array: null for a lone item, else 'first' | 'mid' | 'last'. An item
+// with no class (a meeting of an unlinked group) never joins a run.
+function markClassRuns(items) {
+  const same = (a, b) => !!a.cls && !!b.cls && a.cls.id === b.cls.id;
+  return items.map((it, i) => {
+    const sameP = i > 0 && same(items[i - 1], it);
+    const sameN = i < items.length - 1 && same(it, items[i + 1]);
+    if (!sameP && !sameN) return null;
+    return !sameP ? 'first' : !sameN ? 'last' : 'mid';
+  });
+}
+
+// Calendar legend-as-filter predicate (#68, #109 option A). Pure, so it is
+// unit-tested without DOM. A class toggle gates every item of that class; a type
+// toggle additionally gates assignments and exams ('Exam' is one of the type
+// toggles although exams are their own kind). Meetings have a group, and maybe
+// a class: while every class is on, a meeting is gated only by its group's
+// toggle; once a class is toggled off (a class filter is active) a meeting shows
+// only if it's linked to a class that is still on.
+function calLegendFilterPasses(item, filterClassIds, filterTypes, filterGroupIds) {
+  if (item.kind === 'meeting') {
+    if (filterGroupIds && filterGroupIds[item.group.id] === false) return false;
+    const classFilterActive = Object.values(filterClassIds).some(on => !on);
+    return !classFilterActive || (!!item.cls && !!filterClassIds[item.cls.id]);
+  }
+  if (!filterClassIds[item.cls.id]) return false;
+  if (item.kind === 'exam' || item.kind === 'assignment') return !!filterTypes[calItemTypeKey(item)];
+  return true; // lecture: the class check above is the only gate
 }
 
 // Done-ness for any date item (lecture, assignment, exam). Was a Today view
@@ -5917,6 +5999,11 @@ class HoldCourseView extends ItemView {
     this.calMonth = null;
     this.calWeekStart = null;
     this.calFilterClassId = null;
+    // Legend-as-filter (#68): on/off per class, per type, per group. Filled
+    // lazily with all-on defaults by _ensureCalFilterDefaults.
+    this.calFilterClassIds = null; // { classId: true }
+    this.calFilterTypes = null;    // { Reading: true, ... }
+    this.calFilterGroupIds = null; // { groupId: true }
     this.calFilterKind = null; // null='All' | 'lecture' | 'assignment' | 'exam'
     this.calFilterType = null; // ASSIGNMENT_TYPES value; only meaningful when calFilterKind === 'assignment'
     // Track open dropdown cleanup
@@ -6851,7 +6938,8 @@ class HoldCourseView extends ItemView {
     // #55: completed/dropped classes stay out of the strip, as they already
     // do on Calendar and Today. A dropped class's unfinished work otherwise
     // sat in Overdue indefinitely.
-    const active = getAllAssignments(sem, true);
+    // #57: and exams, which the calendar already shows.
+    const active = getAllDeadlineItems(sem);
 
     const dueToday = active
       .filter(a => !isDoneLike(a.status) && a.dueDate === today)
@@ -10022,9 +10110,20 @@ class HoldCourseView extends ItemView {
     if (this.calYear === null)  this.calYear  = today.getFullYear();
     if (this.calMonth === null) this.calMonth = today.getMonth();
     if (!this.calWeekStart)    this.calWeekStart = getWeekStartISO(getTodayISO());
+    this._ensureCalFilterDefaults(sem);
+
+    // Fills .hc-content's own box (flex column, height 100%) so the month grid
+    // can flex to the remaining space instead of always forcing .hc-content to
+    // scroll; it only scrolls when the pane is too short for the grid's floor.
+    content.addClass('hc-content--calendar');
+    const root = content.createDiv('hc-cal-root');
+
+    // Pinned to the top of .hc-content's scroll area so nav and legend stay put
+    // while the grid underneath scrolls.
+    const stickyHeader = root.createDiv('hc-cal-sticky-header');
 
     // ── Controls row ──────────────────────────────────────────────────────────
-    const controls = content.createDiv('hc-cal-controls');
+    const controls = stickyHeader.createDiv('hc-cal-controls');
 
     const toggle = controls.createDiv('hc-cal-view-toggle');
     const monthBtn = toggle.createEl('button', { cls: 'hc-cal-toggle-btn', text: 'Month' });
@@ -10035,6 +10134,7 @@ class HoldCourseView extends ItemView {
     weekBtn.addEventListener('click',  () => { this.calView = 'week';  this.render(); });
 
     const nav = controls.createDiv('hc-cal-nav');
+    const todayBtn = nav.createEl('button', { cls: 'hc-cal-nav-btn hc-cal-nav-today', text: 'Today' });
     const prevBtn = nav.createEl('button', { cls: 'hc-cal-nav-btn' });
     setIcon(prevBtn, 'chevron-left');
     const titleEl = nav.createDiv('hc-cal-nav-title');
@@ -10056,21 +10156,61 @@ class HoldCourseView extends ItemView {
         if (this.calMonth > 11) { this.calMonth = 0; this.calYear++; }
         this.render();
       });
-      this._renderCalLegend(content, sem);
-      this._renderMonthGrid(content, sem);
+      todayBtn.addEventListener('click', () => {
+        const t = new Date();
+        this.calYear = t.getFullYear();
+        this.calMonth = t.getMonth();
+        this.render();
+      });
+      this._renderCalLegend(stickyHeader, sem);
+      this._renderMonthGrid(root, sem);
     } else {
       const weekEndISO = addDaysISO(this.calWeekStart, 6);
       const ws = new Date(this.calWeekStart + 'T12:00:00');
       const we = new Date(weekEndISO      + 'T12:00:00');
       const fmt = (d) => d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-      titleEl.setText(`${fmt(ws)} – ${fmt(we)}`);
+      titleEl.setText(`${fmt(ws)} – ${fmt(we)} · W${getISOWeekNumber(this.calWeekStart)}`);
+      // Monday-anchored, paged by a full week. Today is only highlighted in the
+      // grid; the Today button jumps back to it.
       prevBtn.addEventListener('click', () => { this.calWeekStart = addDaysISO(this.calWeekStart, -7); this.render(); });
       nextBtn.addEventListener('click', () => { this.calWeekStart = addDaysISO(this.calWeekStart,  7); this.render(); });
-      this._renderCalLegend(content, sem);
-      this._renderWeekGrid(content, sem);
+      todayBtn.addEventListener('click', () => { this.calWeekStart = getWeekStartISO(getTodayISO()); this.render(); });
+      this._renderCalLegend(stickyHeader, sem);
+      this._renderWeekGrid(root, sem);
     }
 
-    this._renderCalFilterBar(content, sem);
+    this._renderCalFilterBar(root, sem);
+  }
+
+  // Adds an all-on entry for any class, type or group not seen yet, without
+  // touching what the user already toggled, so a class added later shows by
+  // default instead of starting hidden.
+  _ensureCalFilterDefaults(sem) {
+    if (!this.calFilterClassIds) this.calFilterClassIds = {};
+    for (const cls of (sem.classes || [])) {
+      if (!(cls.id in this.calFilterClassIds)) this.calFilterClassIds[cls.id] = true;
+    }
+    if (!this.calFilterTypes) this.calFilterTypes = {};
+    for (const type of CAL_LEGEND_TYPES) {
+      if (!(type in this.calFilterTypes)) this.calFilterTypes[type] = true;
+    }
+    if (!this.calFilterGroupIds) this.calFilterGroupIds = {};
+    for (const group of (this.plugin.data.groups || [])) {
+      if (!(group.id in this.calFilterGroupIds)) this.calFilterGroupIds[group.id] = true;
+    }
+  }
+
+  // The legend is the filter: every class, type and group entry is an on/off
+  // toggle, and each group label flips its whole row at once. See
+  // calLegendFilterPasses for the (unit-tested) predicate.
+  _applyCalLegendFilter(items) {
+    return items.filter(item => calLegendFilterPasses(item, this.calFilterClassIds, this.calFilterTypes, this.calFilterGroupIds));
+  }
+
+  // One day's items as the grids and the popover show them: the legend filter,
+  // then the Class and Show dropdowns.
+  _calDayItems(sem, dateISO) {
+    return this._applyCalKindFilter(this._applyCalLegendFilter(getDayItems(this.plugin, sem, dateISO, this.calFilterClassId)));
   }
 
   _renderCalLegend(content, sem) {
@@ -10080,43 +10220,48 @@ class HoldCourseView extends ItemView {
 
     const legend = content.createDiv('hc-cal-legend');
 
+    // One toggle entry; `flags` is the on/off map it flips.
+    const addToggle = (parent, flags, key, labelText, dotColor) => {
+      const item = parent.createDiv('hc-cal-legend-item');
+      if (!flags[key]) item.addClass('hc-cal-legend-item--off');
+      item.createDiv('hc-cal-legend-dot').style.background = dotColor;
+      item.createSpan({ cls: 'hc-cal-legend-label', text: labelText });
+      item.addEventListener('click', () => { flags[key] = !flags[key]; this.render(); });
+    };
+    // A group label flips every entry in its row: all off if all were on.
+    const labelFlipsAll = (labelEl, flags, keys) => {
+      labelEl.addEventListener('click', () => {
+        const allOn = keys.every(k => flags[k]);
+        for (const k of keys) flags[k] = !allOn;
+        this.render();
+      });
+    };
+
     // #75: meetings take their group's color.
     const renderGroupLegend = () => {
       const groupGroup = legend.createDiv('hc-cal-legend-group');
-      groupGroup.createSpan({ cls: 'hc-cal-legend-grouplabel', text: 'Meetings' });
-      for (const group of groups) {
-        const item = groupGroup.createDiv('hc-cal-legend-item');
-        item.createDiv('hc-cal-legend-dot').style.background = getColor(group.colorIndex).accent;
-        item.createSpan({ cls: 'hc-cal-legend-label', text: group.name });
-      }
+      const label = groupGroup.createSpan({ cls: 'hc-cal-legend-grouplabel', text: 'Meetings' });
+      labelFlipsAll(label, this.calFilterGroupIds, groups.map(g => g.id));
+      for (const group of groups) addToggle(groupGroup, this.calFilterGroupIds, group.id, group.name, getColor(group.colorIndex).accent);
     };
     if (classes.length === 0) { renderGroupLegend(); return; }
 
-    // Lectures group — colored by class
+    // Lectures group: colored by class
     const classGroup = legend.createDiv('hc-cal-legend-group');
-    classGroup.createSpan({ cls: 'hc-cal-legend-grouplabel', text: 'Lectures' });
-    for (const cls of classes) {
-      const c = getColor(cls.colorIndex);
-      const item = classGroup.createDiv('hc-cal-legend-item');
-      const dot = item.createDiv('hc-cal-legend-dot');
-      dot.style.background = c.accent;
-      item.createSpan({ cls: 'hc-cal-legend-label', text: classLabel(cls) });
-    }
+    const classLabelEl = classGroup.createSpan({ cls: 'hc-cal-legend-grouplabel', text: 'Lectures' });
+    labelFlipsAll(classLabelEl, this.calFilterClassIds, classes.map(c => c.id));
+    for (const cls of classes) addToggle(classGroup, this.calFilterClassIds, cls.id, classLabel(cls), getColor(cls.colorIndex).accent);
 
     legend.createDiv('hc-cal-legend-sep');
 
-    // Assignment types group
+    // Assignment types group (Exam included, see CAL_LEGEND_TYPES)
     const typeGroup = legend.createDiv('hc-cal-legend-group');
-    typeGroup.createSpan({ cls: 'hc-cal-legend-grouplabel', text: 'Assignments' });
-    const typesToShow = ['Reading', 'Writing', 'Discussion', 'Project', 'Exam', 'Other'];
-    for (const type of typesToShow) {
-      const style = getTypeStyle(type);
-      const item = typeGroup.createDiv('hc-cal-legend-item');
-      const dot = item.createDiv('hc-cal-legend-dot');
-      dot.style.background = style.color;
+    const typeLabelEl = typeGroup.createSpan({ cls: 'hc-cal-legend-grouplabel', text: 'Assignments' });
+    labelFlipsAll(typeLabelEl, this.calFilterTypes, CAL_LEGEND_TYPES);
+    for (const type of CAL_LEGEND_TYPES) {
       // #62: custom types share the Other color.
       const label = type === 'Other' && getCustomTypes(this.plugin).length ? 'Other & custom' : type;
-      item.createSpan({ cls: 'hc-cal-legend-label', text: label });
+      addToggle(typeGroup, this.calFilterTypes, type, label, getTypeStyle(type).color);
     }
 
     if (groups.length) {
@@ -10131,83 +10276,120 @@ class HoldCourseView extends ItemView {
     const firstD   = new Date(firstISO + 'T12:00:00');
     const startOffset = (firstD.getDay() + 6) % 7;
     const gridStartISO = addDaysISO(firstISO, -startOffset);
+    const daysInMonth = new Date(this.calYear, this.calMonth + 1, 0).getDate();
+    // Only as many week-rows as this month needs (4-6), not a fixed 6.
+    const rows = Math.ceil((startOffset + daysInMonth) / 7);
 
-    const grid = content.createDiv('hc-cal-grid');
+    // Filter every visible day once: needed to render the cells and to decide
+    // whether the weekend columns can go.
+    const dayInfos = [];
+    let hasWeekendItems = false;
+    for (let i = 0; i < rows * 7; i++) {
+      const dateISO = addDaysISO(gridStartISO, i);
+      const d = new Date(dateISO + 'T12:00:00');
+      const items = this._calDayItems(sem, dateISO);
+      if (isWeekendDate(d) && items.length > 0) hasWeekendItems = true;
+      dayInfos.push({ dateISO, d, items });
+    }
 
-    for (const d of ['Mon','Tue','Wed','Thu','Fri','Sat','Sun']) {
+    // Sat/Sun are dropped for the whole grid only when NEITHER has anything in
+    // the visible month: a column is "Saturday" for every row, not just one.
+    const dayLabels = hasWeekendItems
+      ? ['Mon','Tue','Wed','Thu','Fri','Sat','Sun']
+      : ['Mon','Tue','Wed','Thu','Fri'];
+
+    const grid = content.createDiv('hc-cal-grid hc-cal-grid--month');
+    grid.style.gridTemplateColumns = `auto repeat(${dayLabels.length}, 1fr)`;
+    grid.style.gridTemplateRows = `auto repeat(${rows}, minmax(82px, 1fr))`;
+
+    grid.createDiv('hc-cal-weeknum-header');
+    for (const d of dayLabels) {
       grid.createDiv({ cls: 'hc-cal-day-header', text: d });
     }
 
-    for (let i = 0; i < 42; i++) {
-      const dateISO = addDaysISO(gridStartISO, i);
-      const d = new Date(dateISO + 'T12:00:00');
-      const inMonth = d.getMonth() === this.calMonth && d.getFullYear() === this.calYear;
-      const isToday = dateISO === todayISO;
-      const items   = this._applyCalKindFilter(getDayItems(this.plugin, sem, dateISO, this.calFilterClassId));
+    for (let row = 0; row < rows; row++) {
+      grid.createDiv({ cls: 'hc-cal-weeknum', text: String(getISOWeekNumber(dayInfos[row * 7].dateISO)) });
 
-      const cell = grid.createDiv('hc-cal-cell');
-      if (isToday)  cell.addClass('hc-cal-cell--today');
-      if (!inMonth) cell.addClass('hc-cal-cell--other-month');
-      if (items.length > 0) {
-        cell.addClass('hc-cal-cell--has-items');
-        cell.addEventListener('click', () => this._showCalPopover(items, cell, dateISO));
-      }
+      for (let col = 0; col < dayLabels.length; col++) {
+        const { dateISO, d, items } = dayInfos[row * 7 + col];
+        const inMonth = d.getMonth() === this.calMonth && d.getFullYear() === this.calYear;
+        const isToday = dateISO === todayISO;
 
-      const dateNum = cell.createDiv('hc-cal-date-num');
-      dateNum.setText(String(d.getDate()));
-      if (isToday) dateNum.addClass('hc-cal-date-num--today');
-
-      // Type-colored pills — display only, no individual click listeners
-      const maxPills = 3;
-      const shown = items.slice(0, maxPills);
-      const extra = items.length - maxPills;
-
-      for (const item of shown) {
-        const style = getCalItemStyle(item);
-        const overdue = this._isCalItemOverdue(item);
-        const done    = this._isCalItemDone(item);
-        let pillCls = 'hc-cal-pill';
-        if (item.kind === 'lecture' || item.kind === 'meeting') pillCls += ' hc-cal-pill--lecture';
-        const pill = cell.createDiv(pillCls);
-        if (done) {
-          pill.style.background = 'var(--background-modifier-border)';
-          pill.style.color = 'var(--text-muted)';
-          pill.style.textDecoration = 'line-through';
-        } else {
-          pill.style.background = style.bg;
-          pill.style.color = overdue ? dueRed(true) : style.color;
+        const cell = grid.createDiv('hc-cal-cell');
+        if (isToday)  cell.addClass('hc-cal-cell--today');
+        if (!inMonth) cell.addClass('hc-cal-cell--other-month');
+        if (items.length > 0) {
+          cell.addClass('hc-cal-cell--has-items');
+          cell.addEventListener('click', () => this._showCalPopover(items, cell, dateISO));
         }
-        pill.setText(calItemDisplayTitle(item));
-      }
 
-      if (extra > 0) {
-        cell.createDiv({ cls: 'hc-cal-more', text: `+${extra} more` });
+        const dateNum = cell.createDiv('hc-cal-date-num');
+        dateNum.setText(String(d.getDate()));
+        if (isToday) dateNum.addClass('hc-cal-date-num--today');
+
+        // Type-colored pills: display only, no individual click listeners
+        const maxPills = 3;
+        const shown = items.slice(0, maxPills);
+        const extra = items.length - maxPills;
+        const runs = markClassRuns(shown);
+
+        shown.forEach((item, idx) => {
+          const style = getCalItemStyle(item);
+          const overdue = this._isCalItemOverdue(item);
+          const done    = this._isCalItemDone(item);
+          let pillCls = 'hc-cal-pill';
+          if (item.kind === 'lecture' || item.kind === 'meeting') pillCls += ' hc-cal-pill--lecture';
+          if (runs[idx]) pillCls += ` hc-cal-run hc-cal-run--${runs[idx]}`;
+          const pill = cell.createDiv(pillCls);
+          if (runs[idx]) pill.style.setProperty('--hc-run-color', getColor(item.cls.colorIndex).accent);
+          if (done) {
+            pill.style.background = 'var(--background-modifier-border)';
+            pill.style.color = 'var(--text-muted)';
+            pill.style.textDecoration = 'line-through';
+          } else {
+            pill.style.background = style.bg;
+            pill.style.color = overdue ? dueRed(true) : style.color;
+          }
+          pill.setText(calItemDisplayTitle(item));
+        });
+
+        if (extra > 0) {
+          cell.createDiv({ cls: 'hc-cal-more', text: `+${extra} more` });
+        }
       }
     }
   }
 
+  // Seven days Mon-Sun, but an empty weekend day is dropped rather than shown as
+  // a bare column. The column count is therefore 5-7, set inline.
   _renderWeekGrid(content, sem) {
     const todayISO = getTodayISO();
     const SHORT_DAYS = ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
 
-    const grid = content.createDiv('hc-cal-grid hc-cal-grid--week');
-
-    // Header row
+    const days = [];
     for (let i = 0; i < 7; i++) {
       const dateISO = addDaysISO(this.calWeekStart, i);
       const d = new Date(dateISO + 'T12:00:00');
+      const items = this._calDayItems(sem, dateISO);
+      if (isWeekendDate(d) && items.length === 0) continue;
+      days.push({ dateISO, d, dayIdx: i, items });
+    }
+
+    const grid = content.createDiv('hc-cal-grid hc-cal-grid--week');
+    grid.style.gridTemplateColumns = `repeat(${days.length}, 1fr)`;
+
+    // Header row
+    for (const { dateISO, d, dayIdx } of days) {
       const isToday = dateISO === todayISO;
       const hdr = grid.createDiv('hc-cal-week-header');
       if (isToday) hdr.addClass('hc-cal-week-header--today');
-      hdr.createDiv({ cls: 'hc-cal-week-header-day',  text: SHORT_DAYS[i] });
+      hdr.createDiv({ cls: 'hc-cal-week-header-day',  text: SHORT_DAYS[dayIdx] });
       hdr.createDiv({ cls: 'hc-cal-week-header-date', text: String(d.getDate()) });
     }
 
-    // Content row — cell click → popover (Option B)
-    for (let i = 0; i < 7; i++) {
-      const dateISO = addDaysISO(this.calWeekStart, i);
+    // Content row: cell click opens the popover
+    for (const { dateISO, items } of days) {
       const isToday = dateISO === todayISO;
-      const items   = this._applyCalKindFilter(getDayItems(this.plugin, sem, dateISO, this.calFilterClassId));
 
       const cell = grid.createDiv('hc-cal-week-cell');
       if (isToday) cell.addClass('hc-cal-week-cell--today');
@@ -10216,13 +10398,17 @@ class HoldCourseView extends ItemView {
         cell.addEventListener('click', () => this._showCalPopover(items, cell, dateISO));
       }
 
-      for (const item of items) {
+      const weekRuns = markClassRuns(items);
+
+      items.forEach((item, idx) => {
         const style = getCalItemStyle(item);
         const overdue = this._isCalItemOverdue(item);
         const done    = this._isCalItemDone(item);
         let weekPillCls = 'hc-cal-week-pill';
         if (item.kind === 'lecture' || item.kind === 'meeting') weekPillCls += ' hc-cal-week-pill--lecture';
+        if (weekRuns[idx]) weekPillCls += ` hc-cal-run hc-cal-run--${weekRuns[idx]}`;
         const pill = cell.createDiv(weekPillCls);
+        if (weekRuns[idx]) pill.style.setProperty('--hc-run-color', getColor(item.cls.colorIndex).accent);
         if (done) {
           pill.style.background = 'var(--background-modifier-border)';
           pill.style.color = 'var(--text-muted)';
@@ -10232,7 +10418,7 @@ class HoldCourseView extends ItemView {
           pill.style.color = overdue ? dueRed(true) : style.color;
         }
         pill.setText(calItemDisplayTitle(item));
-      }
+      });
     }
   }
 
@@ -10443,14 +10629,24 @@ class HoldCourseView extends ItemView {
     const top = Math.max(8, Math.min(rect.top, window.innerHeight - 320));
     pop.style.left = `${left}px`;
     pop.style.top  = `${top}px`;
+    // `top` is only clamped so the popover doesn't START off-screen; cap the
+    // height to the space that's really there so a long day scrolls (CSS
+    // overflow-y) instead of running past the viewport bottom.
+    pop.style.maxHeight = `${window.innerHeight - top - 8}px`;
 
     pop.createDiv({ cls: 'hc-cal-popover-date', text: formatDateLong(dateISO) });
 
-    for (const item of items) {
+    const popRuns = markClassRuns(items);
+
+    items.forEach((item, idx) => {
       const style = getCalItemStyle(item);
       const overdue = this._isCalItemOverdue(item);
       const row = pop.createDiv('hc-cal-popover-item');
       if (overdue) row.addClass('hc-cal-popover-item--overdue');
+      if (popRuns[idx]) {
+        row.addClass('hc-cal-run', `hc-cal-run--${popRuns[idx]}`);
+        row.style.setProperty('--hc-run-color', getColor(item.cls.colorIndex).accent);
+      }
 
       // Type-colored dot
       const dot = row.createDiv('hc-cal-popover-dot');
@@ -10483,7 +10679,7 @@ class HoldCourseView extends ItemView {
         this._closeCalPopover();
         this._navigateCalItem(item);
       });
-    }
+    });
 
     this._calPopoverCloseHandler = (e) => {
       if (!pop.contains(e.target)) this._closeCalPopover();

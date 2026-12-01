@@ -35,3 +35,10 @@ test('same class split by another class is two runs, not one', () => {
 test('empty input', () => {
   assert.deepEqual(markClassRuns([]), []);
 });
+
+// #117 — a meeting of an unlinked group has no class and never joins a run.
+test('items without a class never form a run', () => {
+  const m = () => ({ kind: 'meeting', cls: null });
+  assert.deepEqual(markClassRuns([m(), m()]), [null, null]);
+  assert.deepEqual(markClassRuns([item('a'), item('a'), m()]), ['first', 'last', null]);
+});

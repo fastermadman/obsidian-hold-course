@@ -64,3 +64,30 @@ test('a type with no legend dot folds into the "Other" toggle', () => {
   // Folding into Other means the Other dot alone governs it.
   assert.equal(calLegendFilterPasses(assignment(CLS_A, 'Quiz'), classesOn, { ...allOn, Other: false }), false);
 });
+
+// #117 / #109 option A — Groups' meeting items. `cls` is the linked class or null.
+function meeting(group, cls)        { return { kind: 'meeting', title: group.name, group, meeting: {}, cls: cls || null }; }
+const GROUP = { id: 'g1' };
+
+test('a meeting passes while every class is on, linked or not', () => {
+  const classesOn = { a: true, b: true };
+  assert.equal(calLegendFilterPasses(meeting(GROUP, null), classesOn, {}, { g1: true }), true);
+  assert.equal(calLegendFilterPasses(meeting(GROUP, CLS_A), classesOn, {}, { g1: true }), true);
+});
+
+test('a meeting is gated by its own group toggle', () => {
+  assert.equal(calLegendFilterPasses(meeting(GROUP, CLS_A), { a: true }, {}, { g1: false }), false);
+});
+
+test('with a class toggled off, a meeting shows only if linked to a class still on', () => {
+  const oneOff = { a: true, b: false };
+  assert.equal(calLegendFilterPasses(meeting(GROUP, null), oneOff, {}, { g1: true }), false);
+  assert.equal(calLegendFilterPasses(meeting(GROUP, CLS_B), oneOff, {}, { g1: true }), false);
+  assert.equal(calLegendFilterPasses(meeting(GROUP, CLS_A), oneOff, {}, { g1: true }), true);
+});
+
+test('a type outside the legend (a custom type) folds into Other, and Exam keeps its own toggle', () => {
+  const classesOn = { a: true };
+  assert.equal(calLegendFilterPasses(assignment(CLS_A, 'Seminar'), classesOn, { Other: true }), true);
+  assert.equal(calLegendFilterPasses(assignment(CLS_A, 'Seminar'), classesOn, { Other: false }), false);
+});

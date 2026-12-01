@@ -2683,6 +2683,31 @@ body.is-phone .hc-lecture-controls .hc-lecture-controls-right {
 
 /* ─── Calendar ─────────────────────────────────────────────────────────────── */
 
+/* .hc-cal-root fills .hc-content's box so the month grid can flex to the space
+   below the header instead of forcing .hc-content to scroll; the large bottom
+   padding other views use would just be unused space beneath the grid here. */
+.hc-content--calendar {
+  padding-bottom: 20px;
+}
+
+.hc-cal-root {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+/* Pinned to the top of .hc-content's scroll area (see _renderCalendarView) so
+   toggle, nav and legend stay visible while the grid scrolls. The background
+   matches the pane so scrolled content doesn't show through. */
+.hc-cal-sticky-header {
+  flex-shrink: 0;
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--background-primary);
+  padding-bottom: 2px;
+}
+
 /* #13 follow-up: same gap as the other control rows — no overflow
    handling. Keep this unconditional — gating it behind hc-scaled broke button visibility above 100%.
  */
@@ -2690,7 +2715,7 @@ body.is-phone .hc-lecture-controls .hc-lecture-controls-right {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 14px;
+  margin-bottom: 8px;
   gap: 8px;
   overflow-x: auto;
 }
@@ -2745,6 +2770,11 @@ body.is-phone .hc-lecture-controls .hc-lecture-controls-right {
 
 .hc-cal-nav-btn svg { width: 14px; height: 14px; }
 
+.hc-cal-nav-today {
+  font-size: 11px;
+  padding: 4px 9px;
+}
+
 .hc-cal-nav-title {
   font-size: 14px;
   font-weight: 500;
@@ -2786,6 +2816,30 @@ body.is-mobile .hc-cal-nav-title {
   background: var(--background-secondary);
 }
 
+/* Month: grid-template-columns/-rows are set inline (_renderMonthGrid), since
+   the column count depends on whether weekends show and the row count on how
+   many week-rows the month needs. The header row keeps its natural height; the
+   week-rows share the rest of .hc-cal-root, with 82px as a floor. */
+.hc-cal-grid--month {
+  flex: 1;
+  min-height: 0;
+}
+
+/* Leading column: the ISO week number, one per week-row. */
+.hc-cal-weeknum-header {
+  background: var(--background-secondary);
+}
+
+.hc-cal-weeknum {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  color: var(--text-faint);
+  background: var(--background-primary);
+  padding: 0 6px;
+}
+
 /* ── Month cells ─────────────────────────────────────────────────────────── */
 
 .hc-cal-cell {
@@ -2808,6 +2862,9 @@ body.is-mobile .hc-cal-nav-title {
 
 .hc-cal-cell--today {
   background: var(--background-secondary);
+  /* Inset ring instead of a border: the cell keeps its size, and the ring still
+     reads in grayscale where the accent tint alone does not. */
+  box-shadow: inset 0 0 0 2px var(--interactive-accent);
 }
 
 .hc-cal-cell--today.hc-cal-cell--has-items:hover {
@@ -2827,7 +2884,15 @@ body.is-mobile .hc-cal-nav-title {
 }
 
 .hc-cal-date-num--today {
-  color: var(--text-normal);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  margin: -3px 0 1px -3px;
+  border-radius: 50%;
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
   font-weight: 700;
 }
 
@@ -2870,7 +2935,11 @@ body.is-mobile .hc-cal-nav-title {
 }
 
 .hc-cal-week-header--today {
-  background: var(--background-modifier-border);
+  background: var(--interactive-accent);
+}
+
+.hc-cal-week-header--today .hc-cal-week-header-day {
+  color: var(--text-on-accent);
 }
 
 .hc-cal-week-header-day {
@@ -2890,8 +2959,8 @@ body.is-mobile .hc-cal-nav-title {
 }
 
 .hc-cal-week-header--today .hc-cal-week-header-date {
-  color: var(--text-normal);
-  font-weight: 600;
+  color: var(--text-on-accent);
+  font-weight: 700;
 }
 
 .hc-cal-week-cell {
@@ -2906,6 +2975,7 @@ body.is-mobile .hc-cal-nav-title {
 
 .hc-cal-week-cell--today {
   background: var(--background-secondary);
+  box-shadow: inset 0 0 0 2px var(--interactive-accent);
 }
 
 .hc-cal-week-cell--has-items {
@@ -2952,6 +3022,9 @@ body.is-mobile .hc-cal-nav-title {
   min-width: 220px;
   max-width: 260px;
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.14);
+  /* max-height is also set inline in JS, sized to the space below `top`; this
+     is the fallback so items stay reachable if that value is ever missing. */
+  overflow-y: auto;
 }
 
 .hc-cal-popover-date {
@@ -3028,8 +3101,8 @@ body.is-mobile .hc-cal-nav-title {
   display: flex;
   align-items: center;
   gap: 14px;
-  margin-bottom: 12px;
-  padding: 7px 12px;
+  margin-bottom: 6px;
+  padding: 6px 12px;
   background: var(--background-secondary);
   border-radius: 6px;
   flex-wrap: wrap;
@@ -3049,12 +3122,20 @@ body.is-mobile .hc-cal-nav-title {
   text-transform: uppercase;
   letter-spacing: 0.05em;
   flex-shrink: 0;
+  cursor: pointer;
 }
 
+/* The legend is the filter: each entry is a click target, so it needs a
+   pointer cursor and an "off" state. */
 .hc-cal-legend-item {
   display: flex;
   align-items: center;
   gap: 4px;
+  cursor: pointer;
+}
+
+.hc-cal-legend-item--off {
+  opacity: 0.35;
 }
 
 .hc-cal-legend-dot {
@@ -3076,6 +3157,26 @@ body.is-mobile .hc-cal-nav-title {
   background: var(--background-modifier-border);
   flex-shrink: 0;
 }
+
+/* ── #58 class-run colour rail ───────────────────────────────────────────── */
+/* A run of >=2 adjacent same-class items (month pills, week pills, popover
+   rows) shares a left rail in the class accent colour so it reads as one block.
+   --hc-run-color is set inline per element. */
+.hc-cal-run {
+  border-left: 3px solid var(--hc-run-color);
+}
+/* Pills: square off the rail edge, collapse the gap between members, restore
+   rounding only at the run's outer ends. */
+.hc-cal-pill.hc-cal-run,
+.hc-cal-week-pill.hc-cal-run {
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+  margin-bottom: 0;
+}
+.hc-cal-pill.hc-cal-run--last { margin-bottom: 2px; }
+.hc-cal-week-pill.hc-cal-run--last { margin-bottom: 4px; }
+/* Popover rows are full-bleed; keep the text aligned under the rail. */
+.hc-cal-popover-item.hc-cal-run { padding-left: 11px; }
 
 /* ── Filter bar ──────────────────────────────────────────────────────────── */
 
@@ -3289,6 +3390,27 @@ body.hc-eink .hc-today-root {
 /* .hc-today-item-meta (class code + lecture/assignment type — load-bearing,
    not decorative) dims via opacity instead of --text-muted/--text-faint, so
    the var swap above doesn't reach it. */
+/* Today in the calendar: the accent can land on any grey on a colour-filtered
+   panel, so e-ink uses the highest-contrast pair instead. */
+body.hc-eink .hc-cal-cell--today,
+body.hc-eink .hc-cal-week-cell--today {
+  box-shadow: inset 0 0 0 2px var(--text-normal);
+}
+
+body.hc-eink .hc-cal-date-num--today {
+  background: var(--text-normal);
+  color: var(--background-primary);
+}
+
+body.hc-eink .hc-cal-week-header--today {
+  background: var(--text-normal);
+}
+
+body.hc-eink .hc-cal-week-header--today .hc-cal-week-header-day,
+body.hc-eink .hc-cal-week-header--today .hc-cal-week-header-date {
+  color: var(--background-primary);
+}
+
 body.hc-eink .hc-today-item-meta {
   opacity: 1;
 }
