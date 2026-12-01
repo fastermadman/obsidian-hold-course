@@ -1365,6 +1365,65 @@ function normalizeSettings(obj, defaultScale) {
   };
 }
 
+// #130: backup + restore of data.json (ported from upstream 1.16.0, trimmed to this fork's
+// data model). The wrapper is { holdCourseBackup: 1, pluginVersion, exported, data }.
+// Device settings (device-settings.json, #10) are never in a backup and never touched by a
+// restore: grayscale mode, view scale and time format stay as this device has them.
+// A legacy inline `data.settings` block in a backup is dropped for the same reason.
+// A backup with a higher format number or dataVersion came from a newer build and is refused:
+// this build could drop what it doesn't know. pluginVersion is informational only, because the
+// fork's version line (1.8.0-fm.N) isn't comparable with upstream's.
+const BACKUP_FORMAT = 1;
+
+function parseBackup(text) {
+  let obj;
+  try { obj = JSON.parse(text); } catch (e) { return { error: 'This file isn\u2019t a Hold Course backup: it isn\u2019t valid JSON.' }; }
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj) || !('holdCourseBackup' in obj)) {
+    return { error: 'This file isn\u2019t a Hold Course backup. Make one with Export backup.' };
+  }
+  const data = obj.data;
+  const newer = (typeof obj.holdCourseBackup === 'number' && obj.holdCourseBackup > BACKUP_FORMAT)
+    || (!!data && typeof data.dataVersion === 'number' && data.dataVersion > CURRENT_DATA_VERSION);
+  if (newer) {
+    return { error: 'This backup was made by a newer Hold Course than the one installed. Update Hold Course first, then restore.' };
+  }
+  if (!data || typeof data !== 'object' || Array.isArray(data) || !Array.isArray(data.semesters)) {
+    return { error: 'This backup has no Hold Course data in it.' };
+  }
+  return { backup: { pluginVersion: String(obj.pluginVersion || ''), exported: String(obj.exported || ''), data } };
+}
+
+// What the restore preview counts. Removed (hidden) semesters count too: a restore brings them back.
+function backupCounts(data) {
+  const sems = (data && data.semesters) || [];
+  const c = { semesters: sems.length, classes: 0, lectures: 0, assignments: 0, exams: 0, resources: 0 };
+  for (const sem of sems) {
+    c.resources += (sem.resources || []).length;
+    for (const cls of (sem.classes || [])) {
+      c.classes++;
+      c.assignments += (cls.assignments || []).length;
+      c.exams += (cls.exams || []).length;
+      for (const lec of (cls.lectures || [])) {
+        c.lectures++;
+        c.assignments += (lec.assignments || []).length;
+      }
+    }
+  }
+  return c;
+}
+
+const BACKUP_COUNT_ROWS = [
+  ['semesters', 'Semesters'], ['classes', 'Classes'], ['lectures', 'Lectures'],
+  ['assignments', 'Assignments and readings'], ['exams', 'Exams'], ['resources', 'Library resources'],
+];
+
+// The backup's data as this device should hold it: a deep copy without device settings.
+function dataFromBackup(backup) {
+  const d = JSON.parse(JSON.stringify(backup.data));
+  delete d.settings;
+  return d;
+}
+
 class HoldCoursePlugin extends Plugin {
   // #86: the plugin id changed from 'hold-course' to 'its-hold-course', so Obsidian looks in a
   // new folder. If this one has no data.json yet, copy the old folder's files over raw (text in,
@@ -1457,6 +1516,8 @@ class HoldCoursePlugin extends Plugin {
     this.addRibbonIcon('graduation-cap', 'Hold Course', () => this.activateView());
     this.addRibbonIcon('calendar-clock', 'Hold Course — Today', () => this.activateTodayView());
 
+    this.addCommand({ id: 'export-backup', name: 'Export backup (JSON)', callback: () => this.exportBackup() });
+    this.addCommand({ id: 'restore-backup', name: 'Restore backup (JSON)', callback: () => this.startRestore() });
     this.addCommand({
       id: 'open-hold-course',
       name: 'Open Hold Course',
@@ -1721,6 +1782,95 @@ class HoldCoursePlugin extends Plugin {
   async save() {
     await this.saveData(this.data);
     this.refreshTodayView();
+  }
+
+  // ─── #130 backup and restore ───────────────────────────────────────────────
+
+  _backupText() {
+    return JSON.stringify({
+      holdCourseBackup: BACKUP_FORMAT,
+      pluginVersion: (this.manifest && this.manifest.version) || '',
+      exported: new Date().toISOString(),
+      data: this.data,
+    }, null, 2);
+  }
+
+  // A new file in the vault root; never overwrites ("name 2.json" when taken).
+  async _writeNewExport(name, text) {
+    const vault = this.app.vault;
+    const base = name.replace(/\.json$/, '');
+    let path = name;
+    for (let i = 2; vault.getAbstractFileByPath(path); i++) path = `${base} ${i}.json`;
+    await vault.create(path, text);
+    return path;
+  }
+
+  async exportBackup() {
+    try {
+      const path = await this._writeNewExport('Hold Course backup ' + getTodayISO() + '.json', this._backupText());
+      new Notice('Backup saved: ' + path);
+      return path;
+    } catch (e) {
+      console.error('Hold Course: backup failed', e);
+      new Notice('Backup failed: ' + (e.message || e));
+      return null;
+    }
+  }
+
+  // The vault's .json files that carry the backup wrapper, newest first. Newer-version
+  // ones are listed too, so choosing one says why it can't be restored.
+  async findBackupFiles() {
+    const out = [];
+    for (const f of this.app.vault.getFiles()) {
+      if (f.extension !== 'json') continue;
+      try {
+        if ((await this.app.vault.cachedRead(f)).includes('"holdCourseBackup"')) out.push(f);
+      } catch (e) { /* unreadable: not offered */ }
+    }
+    return out.sort((a, b) => ((b.stat && b.stat.mtime) || 0) - ((a.stat && a.stat.mtime) || 0));
+  }
+
+  async startRestore() {
+    const files = await this.findBackupFiles();
+    if (!files.length) {
+      new Notice('No Hold Course backups in this vault. Export backup makes one. To use a backup from somewhere else, copy it into the vault first.', 10000);
+      return;
+    }
+    new BackupPickSuggestModal(this.app, files, f => this.previewRestore(f)).open();
+  }
+
+  async previewRestore(file) {
+    let text;
+    try {
+      text = await this.app.vault.read(file);
+    } catch (e) {
+      new Notice('Couldn\u2019t read ' + file.path + ': ' + (e.message || e));
+      return;
+    }
+    const res = parseBackup(text);
+    if (res.error) { new Notice(res.error, 10000); return; }
+    new RestoreBackupModal(this.app, this, file, res.backup).open();
+  }
+
+  // Replaces data.json's content with the backup's. The current data is saved as a new
+  // backup first; if that can't be written, nothing changes. device-settings.json is untouched.
+  // Returns the snapshot's path, or null.
+  async restoreBackup(backup) {
+    let snapshot;
+    try {
+      snapshot = await this._writeNewExport('Hold Course backup before restore ' + getTodayISO() + '.json', this._backupText());
+    } catch (e) {
+      console.error('Hold Course: snapshot before restore failed', e);
+      new Notice('Restore stopped: your current data couldn\u2019t be saved first (' + (e.message || e) + '). Nothing changed.', 10000);
+      return null;
+    }
+    this.data = dataFromBackup(backup);
+    this._migrateSemesters();
+    this._migrateDataVersion();
+    await this.save();
+    this.refreshMainView();
+    new Notice('Backup restored. Your data from before the restore is in ' + snapshot + '.', 10000);
+    return snapshot;
   }
 
   // #10: device-local settings live beside data.json in their own file.
@@ -2325,6 +2475,12 @@ class HoldCourseSettingTab extends PluginSettingTab {
     };
     minusBtn.addEventListener('click', () => step(-0.1));
     plusBtn.addEventListener('click', () => step(0.1));
+
+    new Setting(containerEl)
+      .setName('Backup')
+      .setDesc('All of Hold Course\'s data in one JSON file at the top of the vault. Restore replaces your data with a backup from this vault; your current data is saved as a backup first. Display settings on this device are not part of a backup.')
+      .addButton((b) => b.setButtonText('Export backup').onClick(() => this.plugin.exportBackup()))
+      .addButton((b) => b.setButtonText('Restore\u2026').onClick(() => this.plugin.startRestore()));
 
     // #5b: opt-in. Off (default) keeps every resource note in data.json as a
     // plain string. On, a resource's notes live in a vault markdown file Hold
@@ -7685,6 +7841,71 @@ class ConfirmReloadModal extends Modal {
   onClose() { this.contentEl.empty(); }
 }
 
+// ─── #130 restore modals ──────────────────────────────────────────────────────
+
+class BackupPickSuggestModal extends FuzzySuggestModal {
+  constructor(app, files, onChoose) {
+    super(app);
+    this.files = files;
+    this.onChoose = onChoose;
+    this.setPlaceholder('Pick a Hold Course backup to restore\u2026');
+  }
+  getItems() { return this.files; }
+  getItemText(file) { return file.path; }
+  onChooseItem(file) { this.onChoose(file); }
+}
+
+// The preview: what the backup holds next to what's there now, and what Replace does.
+class RestoreBackupModal extends Modal {
+  constructor(app, plugin, file, backup) {
+    super(app);
+    this.plugin = plugin;
+    this.file = file;
+    this.backup = backup;
+  }
+
+  onOpen() {
+    const { contentEl } = this;
+    contentEl.empty();
+    contentEl.addClass('hc-modal');
+    contentEl.createEl('h2', { cls: 'hc-modal-title', text: 'Restore backup' });
+    const d = this.backup.exported ? new Date(this.backup.exported) : null;
+    const when = d && !isNaN(d) ? d.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : '';
+    contentEl.createEl('p', { cls: 'hc-modal-body', text: this.file.path + (when ? ': made on ' + when + '.' : '') });
+
+    const now = backupCounts(this.plugin.data);
+    const then = backupCounts(this.backup.data);
+    const table = contentEl.createDiv('hc-restore-counts');
+    table.createDiv({ cls: 'hc-restore-head', text: '' });
+    table.createDiv({ cls: 'hc-restore-head', text: 'Now' });
+    table.createDiv({ cls: 'hc-restore-head', text: 'In the backup' });
+    for (const [key, label] of BACKUP_COUNT_ROWS) {
+      const cls = now[key] !== then[key] ? 'hc-restore-cell hc-restore-diff' : 'hc-restore-cell';
+      table.createDiv({ cls: 'hc-restore-label', text: label });
+      table.createDiv({ cls, text: String(now[key]) });
+      table.createDiv({ cls, text: String(then[key]) });
+    }
+
+    contentEl.createEl('p', {
+      cls: 'hc-modal-body',
+      text: 'Restoring replaces all your courses and notes data with this backup. Display settings on this device (grayscale, view size, time format) stay as they are. Your current data is saved first as a new backup at the top of the vault, so you can go back to it.',
+    });
+
+    const footer = contentEl.createDiv('hc-modal-footer');
+    const cancelBtn = footer.createEl('button', { cls: 'hc-btn', text: 'Cancel' });
+    cancelBtn.addEventListener('click', () => this.close());
+    const okBtn = footer.createEl('button', { cls: 'hc-btn hc-btn--danger', text: 'Replace with backup' });
+    okBtn.addEventListener('click', async () => {
+      okBtn.disabled = true;
+      cancelBtn.disabled = true;
+      await this.plugin.restoreBackup(this.backup);
+      this.close();
+    });
+  }
+
+  onClose() { this.contentEl.empty(); }
+}
+
 class DeleteLectureModal extends Modal {
   constructor(app, plugin, semesterId, classId, lec, onDelete) {
     super(app);
@@ -9140,6 +9361,10 @@ Object.assign(module.exports, {
   getGlobalAssignments,
   getAllDeadlineItems,
   remapNotePaths,
+  parseBackup,
+  backupCounts,
+  dataFromBackup,
+  BACKUP_FORMAT,
   getAssignmentOpenPath,
   getLecturesDisplayed,
   getLectureAssignmentSections,

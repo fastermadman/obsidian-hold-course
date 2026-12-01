@@ -3422,3 +3422,9 @@ body.is-mobile .hc-bulk-textarea {
   font-size: 15px;
 }
 .hc-class-icon-field-preview svg { width: 16px; height: 16px; }
+
+/* #130: restore preview */
+.hc-restore-counts { display: grid; grid-template-columns: 1fr auto auto; gap: 4px 16px; margin: 8px 0 12px; }
+.hc-restore-head { font-weight: 600; text-align: right; }
+.hc-restore-cell { text-align: right; }
+.hc-restore-diff { font-weight: 600; text-decoration: underline; }
