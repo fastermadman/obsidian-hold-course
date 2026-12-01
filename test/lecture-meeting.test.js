@@ -71,3 +71,49 @@ test('validateLectureTime: end not after start is rejected', () => {
   assert.match(validateLectureTime('11:15', '10:00'), /after/i);
   assert.match(validateLectureTime('10:00', '10:00'), /after/i);
 });
+
+// ── #116: the stack's own exporters and calendar read the per-lecture values ──
+const { getItemsForDate, calendarEvents, icsCalendar, syllabusMarkdown } = require('./_bootstrap.js');
+
+function sampleSem() {
+  const cls = {
+    id: 'c1', code: 'HIS101', name: 'History', professorName: 'Prof Class', location: 'Room 1',
+    meetingDays: ['Wed'], meetingStartTime: '10:00', meetingEndTime: '11:00',
+    startDate: '2026-01-01', endDate: '2026-05-01',
+    lectures: [
+      { id: 'l1', title: 'A', date: '2026-02-04', status: 'not-started', assignments: [] },
+      { id: 'l2', title: 'B', date: '2026-02-04', status: 'not-started', assignments: [],
+        meetingStartTime: '14:00', meetingEndTime: '15:00', location: 'Room 9', professorName: 'Prof Own' },
+    ],
+    assignments: [], exams: [],
+  };
+  return { id: 's1', classes: [cls] };
+}
+
+test('getItemsForDate: class time unless the lecture has its own', () => {
+  const sem = sampleSem();
+  sem.classes[0].lectures.push({ id: 'l3', title: 'C', date: '2026-02-04', status: 'not-started', assignments: [] });
+  const items = getItemsForDate(sem, '2026-02-04').filter(i => i.kind === 'lecture');
+  assert.equal(items[0].meetingStartTime, '10:00');
+  assert.equal(items[0].location, 'Room 1');
+  assert.equal(items[2].meetingStartTime, '10:00');
+  assert.equal(items[1].meetingStartTime, '14:00');
+  assert.equal(items[1].professorName, 'Prof Own');
+});
+
+test('ICS: per-lecture time, location and instructor, class fallback', () => {
+  const ics = icsCalendar(calendarEvents(sampleSem()), 'x', '20260101T000000Z');
+  assert.match(ics, /DTSTART:20260204T100000/);
+  assert.match(ics, /DTSTART:20260204T140000/);
+  assert.match(ics, /LOCATION:Room 9/);
+  assert.match(ics, /LOCATION:Room 1/);
+  assert.match(ics, /Instructor: Prof Own/);
+  assert.match(ics, /Instructor: Prof Class/);
+});
+
+test('syllabus: lists only what a lecture overrides', () => {
+  const sem = sampleSem();
+  const md = syllabusMarkdown(sem.classes[0], sem, {});
+  assert.match(md, /Room 9 · Prof Own/);
+  assert.doesNotMatch(md, /Room 1 · Prof Class/);
+});

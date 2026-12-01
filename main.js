@@ -507,8 +507,8 @@ function collectClassEntries(cls) {
 // ─── Calendar (ICS) format (1.14.0) ──────────────────────────────────────────
 // Format-neutral events for one semester, from the F2 walker. Undated items
 // are left out. opts.skip: a Set of 'lectures', 'assignments', 'exams'.
-// A lecture is timed when its class meets that day (classMeetsOnDate, the
-// calendar view's rule: first lecture of the day only); assignments and
+// A lecture is timed by its own time, else when its class meets that day
+// (classMeetsOnDate); assignments and
 // exams by their own optional times (itemTimes). Done items stay, with ✓.
 // UID: the item's id, which never changes, so a re-import updates events
 // instead of duplicating them (F3). Each event:
@@ -518,16 +518,16 @@ function calendarEvents(sem, opts = {}) {
   const out = [];
   for (const cls of ((sem && sem.classes) || [])) {
     const code = String(cls.code || cls.name || '').trim();
-    const stamped = new Set();
     collectClassEntries(cls).forEach((e, i) => {
       if (skip.has(e.kind + 's') || !/^\d{4}-\d{2}-\d{2}$/.test(e.date)) return;
       const it = e.item;
       let times = null, label;
       if (e.kind === 'lecture') {
         const wd = WEEKDAY_NAMES[new Date(e.date + 'T12:00:00').getDay()];
-        if (!stamped.has(e.date) && classMeetsOnDate(cls, e.date, wd)) {
-          stamped.add(e.date);
-          times = itemTimes({ kind: 'lecture', meetingStartTime: cls.meetingStartTime, meetingEndTime: cls.meetingEndTime });
+        // #41: the lecture's own time wins; else the class's time.
+        const m = getLectureMeeting(cls, it, wd);
+        if (m.startTime) {
+          times = itemTimes({ kind: 'lecture', meetingStartTime: m.startTime, meetingEndTime: m.endTime });
         }
         // A title that's only "Lecture 3" isn't repeated ("Lecture 3: Lecture 3").
         const lt = /^lecture\s*\d+$/i.test(String(it.title || '').trim()) ? '' : it.title;
@@ -539,14 +539,22 @@ function calendarEvents(sem, opts = {}) {
         times = itemTimes({ kind: 'exam', exam: it });
         label = `${getExamType(it)}: ${it.title || 'Untitled'}`;
       }
+      // #41: a lecture's own location/instructor, else the class's (an online
+      // class has no room, so only its own override shows).
+      let where = '', who = '';
+      if (e.kind === 'lecture') {
+        where = String(it.location || (isClassOnline(cls) ? '' : cls.location) || '').trim();
+        who = String(getLectureProfessor(cls, it)).trim();
+      }
+      const desc = [cls.name && cls.name !== code ? cls.name : '', who ? 'Instructor: ' + who : ''].filter(Boolean).join('\n');
       out.push({
         uid: `${it.id || (cls.id + '-' + e.kind + '-' + i)}@hold-course`,
         date: e.date,
         start: times ? times.start : '',
         end: times ? (times.end || times.start) : '',
         summary: (isDoneLike(it.status) ? '✓ ' : '') + (code ? code + ' · ' : '') + label,
-        location: e.kind === 'lecture' && !isClassOnline(cls) ? String(cls.location || '').trim() : '',
-        description: cls.name && cls.name !== code ? cls.name : '',
+        location: where,
+        description: desc,
         busy: !!times && e.kind !== 'assignment',
       });
     });
@@ -824,6 +832,12 @@ function syllabusMarkdown(cls, sem, opts) {
   };
   const lectureBlock = (e, day) => {
     L.push(`**${day ? day + ' — ' : ''}${lecLine(e)}**  `);
+    // #41: only what differs from the class (the header already has the class's).
+    const own = [];
+    if (e.item.meetingStartTime && e.item.meetingEndTime) own.push(formatTimeRange(e.item.meetingStartTime, e.item.meetingEndTime));
+    if (e.item.location && e.item.location !== cls.location) own.push(e.item.location);
+    if (e.item.professorName && e.item.professorName !== cls.professorName) own.push(e.item.professorName);
+    if (own.length) L.push(own.join(' · ') + '  ');
     if (opts.noteTitles && noteLink(e.item.vaultLink)) L.push(`Notes: ${noteLink(e.item.vaultLink)}  `);
     if (opts.keyConcepts) L.push(...textLines(e.item.notes, ''));
   };
@@ -3085,6 +3099,42 @@ function classMeetsOnDate(cls, dateISO, weekdayName) {
   );
 }
 
+// #41: a lecture's own meetingStartTime/meetingEndTime, when it has both,
+// always wins, even on a day the class doesn't normally meet (a makeup
+// lecture). Otherwise the class's recurring time applies on a day that
+// schedule covers, to every lecture on that day without its own time.
+function getLectureMeeting(cls, lec, weekdayName) {
+  if (lec.meetingStartTime && lec.meetingEndTime) {
+    return { startTime: lec.meetingStartTime, endTime: lec.meetingEndTime };
+  }
+  if (lec.date) {
+    if (weekdayName === undefined) weekdayName = WEEKDAY_NAMES[new Date(lec.date + 'T12:00:00').getDay()];
+    if (classMeetsOnDate(cls, lec.date, weekdayName)) {
+      return { startTime: cls.meetingStartTime, endTime: cls.meetingEndTime };
+    }
+  }
+  return { startTime: '', endTime: '' };
+}
+
+// #41: location and instructor are standing facts about the class, not tied
+// to a recurring day, so they fall back to the class's value on any date.
+function getLectureLocation(cls, lec) {
+  return lec.location || cls.location || '';
+}
+
+function getLectureProfessor(cls, lec) {
+  return lec.professorName || cls.professorName || '';
+}
+
+// #41: both-or-neither, and end after start. The date-range checks of
+// validateClassSchedule don't apply: a lecture has its own single date.
+function validateLectureTime(meetingStartTime, meetingEndTime) {
+  if (!meetingStartTime && !meetingEndTime) return null;
+  if (!meetingStartTime || !meetingEndTime) return 'Both start and end time are required together.';
+  if (meetingEndTime <= meetingStartTime) return 'End time must be after start time.';
+  return null;
+}
+
 function getItemsForDate(sem, dateISO, filterClassId) {
   const items = [];
   const weekdayName = WEEKDAY_NAMES[new Date(dateISO + 'T12:00:00').getDay()];
@@ -3095,12 +3145,18 @@ function getItemsForDate(sem, dateISO, filterClassId) {
     // Today, Tomorrow, month, and week all read this same list.
     if (isClassInactive(cls)) continue;
 
-    let firstLectureItemToday = null;
     for (const lec of (cls.lectures || [])) {
       if (lec.date === dateISO) {
-        const item = { kind: 'lecture', title: lec.title, cls, lec };
+        // #41: each lecture resolves its own time/location/instructor.
+        const meeting = getLectureMeeting(cls, lec, weekdayName);
+        const item = {
+          kind: 'lecture', title: lec.title, cls, lec,
+          meetingStartTime: meeting.startTime,
+          meetingEndTime: meeting.endTime,
+          location: getLectureLocation(cls, lec),
+          professorName: getLectureProfessor(cls, lec),
+        };
         items.push(item);
-        if (!firstLectureItemToday) firstLectureItemToday = item;
       }
     }
     for (const a of (cls.assignments || [])) {
@@ -3121,15 +3177,6 @@ function getItemsForDate(sem, dateISO, filterClassId) {
       }
     }
 
-    // §1.3 — stamp the class's meeting time onto the first lecture already
-    // on this date, when this date matches the class's recurring schedule.
-    // No lecture, no stamp: nothing is invented on days without real data,
-    // and a makeup lecture on an off-schedule day stays untimed, same as
-    // lectures always have.
-    if (firstLectureItemToday && classMeetsOnDate(cls, dateISO, weekdayName)) {
-      firstLectureItemToday.meetingStartTime = cls.meetingStartTime;
-      firstLectureItemToday.meetingEndTime   = cls.meetingEndTime;
-    }
   }
   return items;
 }
@@ -5145,6 +5192,11 @@ class HoldCoursePlugin extends Plugin {
       notes: '',
       vaultLink: '',
       assignments: [],
+      // #41: overrides of the class's own values; empty = inherit.
+      meetingStartTime: (lectureData.meetingStartTime || '').trim(),
+      meetingEndTime: (lectureData.meetingEndTime || '').trim(),
+      location: (lectureData.location || '').trim(),
+      professorName: (lectureData.professorName || '').trim(),
     };
     cls.lectures.push(lec);
     return lec;
@@ -7529,10 +7581,23 @@ class HoldCourseView extends ItemView {
     // Title
     content.createDiv({ cls: 'hc-lecture-detail-title', text: lec.title });
 
+    // #41: same effective values the calendar uses.
+    const meeting = getLectureMeeting(cls, lec);
+    const metaParts = [];
+    if (meeting.startTime && meeting.endTime) metaParts.push(formatTimeRange(meeting.startTime, meeting.endTime));
+    const effLocation = getLectureLocation(cls, lec);
+    if (effLocation) metaParts.push(effLocation);
+    const effProfessor = getLectureProfessor(cls, lec);
+    if (effProfessor) metaParts.push(effProfessor);
+
     // Date
     if (lec.date) {
-      content.createDiv({ cls: 'hc-lecture-detail-date', text: formatDateLong(lec.date) });
+      content.createDiv({
+        cls: metaParts.length ? 'hc-lecture-detail-date hc-lecture-detail-date--tight' : 'hc-lecture-detail-date',
+        text: formatDateLong(lec.date),
+      });
     }
+    if (metaParts.length) content.createDiv({ cls: 'hc-lecture-detail-meta', text: metaParts.join(' · ') });
 
     // Status + actions row
     const actionsRow = content.createDiv('hc-lecture-detail-actions');
@@ -10403,6 +10468,9 @@ class HoldCourseView extends ItemView {
       // 1.14.0: and an assignment's due time or an exam's times.
       const popTime = formatItemTime(itemTimes(item));
       if (popTime) info.createDiv({ cls: 'hc-cal-popover-time', text: popTime });
+      if (item.kind === 'lecture' && (item.location || item.professorName)) {
+        info.createDiv({ cls: 'hc-cal-popover-time', text: [item.location, item.professorName].filter(Boolean).join(' · ') });
+      }
 
       if (item.kind === 'meeting' && item.meeting.topic) {
         info.createDiv({ cls: 'hc-cal-popover-class', text: item.meeting.topic });
@@ -12184,7 +12252,10 @@ class AddLectureModal extends Modal {
     this.semesterId = semesterId;
     this.classId = classId;
     this.onSave = onSave;
-    this.formData = { title: '', date: '' };
+    this.formData = {
+      title: '', date: '',
+      meetingStartTime: '', meetingEndTime: '', location: '', professorName: '',
+    };
   }
 
   onOpen() {
@@ -12226,11 +12297,34 @@ class AddLectureModal extends Modal {
       text.inputEl.addEventListener('change', e => checkPosition(e.target.value));
     });
 
-    this._renderFooter(contentEl, 'Add lecture', () => this._save());
+
+
+    // #41: overrides. Untouched = inherit the class's value; the pickers start
+    // at the class time and only write on real interaction.
+    const timeError = contentEl.createDiv('hc-lecture-reorder-warning');
+    timeError.style.display = 'none';
+    renderTimePicker(contentEl, 'Start time (optional)', cls?.meetingStartTime || '', v => this.formData.meetingStartTime = v);
+    renderTimePicker(contentEl, 'End time (optional)', cls?.meetingEndTime || '', v => this.formData.meetingEndTime = v);
+    if (cls?.meetingStartTime && cls?.meetingEndTime) {
+      contentEl.createDiv({
+        cls: 'hc-modal-hint',
+        text: `Leave as-is to use the class's usual time (${formatTimeRange(cls.meetingStartTime, cls.meetingEndTime)}).`,
+      });
+    }
+    new Setting(contentEl).setName('Location (optional)').addText(text => {
+      text.setPlaceholder(cls?.location || 'Room 214 or Zoom').onChange(v => this.formData.location = v);
+    });
+    new Setting(contentEl).setName('Instructor (optional)').addText(text => {
+      text.setPlaceholder(cls?.professorName || 'Dr. Sarah Cohen').onChange(v => this.formData.professorName = v);
+    });
+
+    this._renderFooter(contentEl, 'Add lecture', () => this._save(timeError));
   }
 
-  _save() {
+  _save(timeError) {
     if (!this.formData.title.trim()) { new Notice('Lecture title is required.'); return; }
+    const err = validateLectureTime(this.formData.meetingStartTime, this.formData.meetingEndTime);
+    if (err) { timeError.setText(`⚠ ${err}`); timeError.style.display = 'block'; return; }
     this.plugin.addLecture(this.semesterId, this.classId, this.formData);
     this.onSave();
     this.close();
@@ -12247,7 +12341,11 @@ class EditLectureModal extends Modal {
     this.classId = classId;
     this.lec = lec;
     this.onSave = onSave;
-    this.formData = { title: lec.title || '', date: lec.date || '' };
+    this.formData = {
+      title: lec.title || '', date: lec.date || '',
+      meetingStartTime: lec.meetingStartTime || '', meetingEndTime: lec.meetingEndTime || '',
+      location: lec.location || '', professorName: lec.professorName || '',
+    };
   }
 
   onOpen() {
@@ -12292,14 +12390,41 @@ class EditLectureModal extends Modal {
       text.inputEl.addEventListener('change', e => checkReorder(e.target.value));
     });
 
-    this._renderFooter(contentEl, 'Save changes', () => this._save());
+
+
+    // #41: overrides. Untouched = inherit the class's value; the pickers start
+    // at the class time and only write on real interaction.
+    const timeError = contentEl.createDiv('hc-lecture-reorder-warning');
+    timeError.style.display = 'none';
+    renderTimePicker(contentEl, 'Start time (optional)', this.formData.meetingStartTime || cls?.meetingStartTime || '', v => this.formData.meetingStartTime = v);
+    renderTimePicker(contentEl, 'End time (optional)', this.formData.meetingEndTime || cls?.meetingEndTime || '', v => this.formData.meetingEndTime = v);
+    if (cls?.meetingStartTime && cls?.meetingEndTime) {
+      contentEl.createDiv({
+        cls: 'hc-modal-hint',
+        text: `Leave as-is to use the class's usual time (${formatTimeRange(cls.meetingStartTime, cls.meetingEndTime)}).`,
+      });
+    }
+    new Setting(contentEl).setName('Location (optional)').addText(text => {
+      text.setPlaceholder(cls?.location || 'Room 214 or Zoom').setValue(this.formData.location).onChange(v => this.formData.location = v);
+    });
+    new Setting(contentEl).setName('Instructor (optional)').addText(text => {
+      text.setPlaceholder(cls?.professorName || 'Dr. Sarah Cohen').setValue(this.formData.professorName).onChange(v => this.formData.professorName = v);
+    });
+
+    this._renderFooter(contentEl, 'Save changes', () => this._save(timeError));
   }
 
-  _save() {
+  _save(timeError) {
     if (!this.formData.title.trim()) { new Notice('Lecture title is required.'); return; }
+    const err = validateLectureTime(this.formData.meetingStartTime, this.formData.meetingEndTime);
+    if (err) { timeError.setText(`⚠ ${err}`); timeError.style.display = 'block'; return; }
     this.plugin.updateLecture(this.semesterId, this.classId, this.lec.id, {
       title: this.formData.title.trim(),
       date: this.formData.date,
+      meetingStartTime: this.formData.meetingStartTime,
+      meetingEndTime: this.formData.meetingEndTime,
+      location: this.formData.location.trim(),
+      professorName: this.formData.professorName.trim(),
     });
     this.onSave();
     this.close();
@@ -14304,6 +14429,10 @@ Object.assign(module.exports, {
   getLectureLocation: typeof getLectureLocation !== 'undefined' ? getLectureLocation : undefined,
   getLectureProfessor: typeof getLectureProfessor !== 'undefined' ? getLectureProfessor : undefined,
   validateLectureTime: typeof validateLectureTime !== 'undefined' ? validateLectureTime : undefined,
+  getItemsForDate: typeof getItemsForDate !== 'undefined' ? getItemsForDate : undefined,
+  calendarEvents: typeof calendarEvents !== 'undefined' ? calendarEvents : undefined,
+  icsCalendar: typeof icsCalendar !== 'undefined' ? icsCalendar : undefined,
+  syllabusMarkdown: typeof syllabusMarkdown !== 'undefined' ? syllabusMarkdown : undefined,
   calLegendFilterPasses: typeof calLegendFilterPasses !== 'undefined' ? calLegendFilterPasses : undefined,
   markClassRuns: typeof markClassRuns !== 'undefined' ? markClassRuns : undefined,
   typeIcon: typeof typeIcon !== 'undefined' ? typeIcon : undefined,
