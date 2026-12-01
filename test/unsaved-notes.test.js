@@ -134,20 +134,20 @@ test('_resolveNoteTarget: returns null for a file-backed lecture note (nothing t
   assert.equal(view._resolveNoteTarget(), null);
 });
 
-// An unchanged data.json rewrite (sync script, Syncthing) must not repaint.
-test('external write with identical content does not repaint', async () => {
+// An unchanged data.json (same size and mtime) must not reload or repaint.
+// Stack: #46's disk-stamp check replaced the old compare-the-content one.
+test('unchanged data.json on disk does not reload or repaint', async () => {
   const HoldCoursePlugin = require('./_bootstrap.js');
   const plugin = Object.create(HoldCoursePlugin.prototype);
   plugin.data = { currentSemesterId: 's1', semesters: [{ id: 's1', classes: [] }] };
-  plugin.loadData = async () => JSON.parse(JSON.stringify(plugin.data));
+  plugin._diskStamp = { mtime: 1, size: 10 };
+  plugin._readDiskStamp = async () => ({ mtime: 1, size: 10 });
+  let loads = 0;
   let repaints = 0;
-  plugin.app = { workspace: { getLeavesOfType: () => [] } };
+  plugin._loadAndNormalize = async () => { loads++; return false; };
   plugin.refreshTodayView = () => { repaints++; };
   plugin.refreshMainView = () => { repaints++; };
-  await plugin.onExternalSettingsChange();
+  await plugin._reloadIfChanged();
+  assert.equal(loads, 0);
   assert.equal(repaints, 0);
-  plugin.loadData = async () => ({ currentSemesterId: 's2', semesters: [] });
-  await plugin.onExternalSettingsChange();
-  assert.equal(repaints, 2);
-  assert.equal(plugin.data.currentSemesterId, 's2');
 });
