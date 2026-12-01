@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Looks for a new upstream release (LiveAQuietLife/obsidian-hold-course) and, if
-# there is one, opens an issue with a dry-run conflict count against our main.
+# there is one, opens an issue with a dry-run conflict count against the branch it runs on (our patch stack).
 #
 #   .upstream-seen   the newest upstream tag we have already looked at
 #   DRY_RUN=1        print the issue instead of creating it
@@ -27,7 +27,7 @@ if [ -z "${DRY_RUN:-}" ] && [ "$(gh issue list --state all --search "\"$title\" 
   exit 0
 fi
 
-# Dry-run merge of the new tag into our main; nothing is written to any branch.
+# Dry-run merge of the new tag into the checked-out branch (the stack, which becomes main in #120). A merge only approximates the rebase in FORK.md; nothing is written to any branch.
 set +e
 out=$(git merge-tree --write-tree --name-only HEAD "$latest" 2>&1)
 set -e
@@ -42,11 +42,11 @@ done
 body=$(cat <<BODY
 Upstream tagged **$latest** (we last looked at $seen).
 
-Dry-run merge into \`main\`: **$files conflicted file(s), $hunks conflict hunk(s)** in \`main.js\`/\`styles.css\`.
+Dry-run merge into our patch stack (\`main\` after #120): **$files conflicted file(s), $hunks conflict hunk(s)** in \`main.js\`/\`styles.css\`.
 
 - Compare: https://github.com/LiveAQuietLife/obsidian-hold-course/compare/$seen...$latest
 - Review it like #103: keep / later / skip, and check each of our changes in \`FORK.md\` against it.
-- When done, set \`.upstream-seen\` to \`$latest\`.
+- Take it with the rebase recipe in \`FORK.md\` (not a merge); when done, set \`.upstream-seen\` to \`$latest\`.
 BODY
 )
 

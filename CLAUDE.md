@@ -20,3 +20,7 @@ filsystem-flytning efterlader døde links.
 ## Lukke issues via PR
 
 PR-beskrivelsen skal have `Closes #N` (engelsk nøgleord; "Lukker" virker ikke), ét nøgleord pr. issue, og PR skal merges til main. Delvis løsning: `Refs #N`. Se `.github/pull_request_template.md`.
+
+## Gren og opskrift
+
+Forken er et patch-stack oven på upstream-tagget (`stack`, bliver til `main` i #120). Nye upstream-versioner tages med rebase-opskriften i `FORK.md`, ikke med merge. Indtil skiftet er kørt lukker PR'er mod `stack` ikke issues automatisk: skriv `Refs #N` og luk manuelt. Tests: `node --test --test-timeout=20000 test/*.test.js`.
