@@ -43,6 +43,7 @@ const stub = {
   getIconIds: () => ['circle', 'book-open', 'presentation', 'graduation-cap'],
   MarkdownRenderer: { render: async () => {} },
   FuzzySuggestModal: class {},
+  AbstractInputSuggest: class {}, // upstream 1.15.0 extends it at module level
 };
 
 const load = Module._load;
