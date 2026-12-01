@@ -90,10 +90,13 @@ function sampleSem() {
   return { id: 's1', classes: [cls] };
 }
 
-test('getItemsForDate: class time on first lecture only, own override on any', () => {
-  const items = getItemsForDate(sampleSem(), '2026-02-04').filter(i => i.kind === 'lecture');
+test('getItemsForDate: class time unless the lecture has its own', () => {
+  const sem = sampleSem();
+  sem.classes[0].lectures.push({ id: 'l3', title: 'C', date: '2026-02-04', status: 'not-started', assignments: [] });
+  const items = getItemsForDate(sem, '2026-02-04').filter(i => i.kind === 'lecture');
   assert.equal(items[0].meetingStartTime, '10:00');
   assert.equal(items[0].location, 'Room 1');
+  assert.equal(items[2].meetingStartTime, '10:00');
   assert.equal(items[1].meetingStartTime, '14:00');
   assert.equal(items[1].professorName, 'Prof Own');
 });

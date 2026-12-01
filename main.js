@@ -507,8 +507,8 @@ function collectClassEntries(cls) {
 // ─── Calendar (ICS) format (1.14.0) ──────────────────────────────────────────
 // Format-neutral events for one semester, from the F2 walker. Undated items
 // are left out. opts.skip: a Set of 'lectures', 'assignments', 'exams'.
-// A lecture is timed when its class meets that day (classMeetsOnDate, the
-// calendar view's rule: first lecture of the day only); assignments and
+// A lecture is timed by its own time, else when its class meets that day
+// (classMeetsOnDate); assignments and
 // exams by their own optional times (itemTimes). Done items stay, with ✓.
 // UID: the item's id, which never changes, so a re-import updates events
 // instead of duplicating them (F3). Each event:
@@ -518,17 +518,15 @@ function calendarEvents(sem, opts = {}) {
   const out = [];
   for (const cls of ((sem && sem.classes) || [])) {
     const code = String(cls.code || cls.name || '').trim();
-    const stamped = new Set();
     collectClassEntries(cls).forEach((e, i) => {
       if (skip.has(e.kind + 's') || !/^\d{4}-\d{2}-\d{2}$/.test(e.date)) return;
       const it = e.item;
       let times = null, label;
       if (e.kind === 'lecture') {
         const wd = WEEKDAY_NAMES[new Date(e.date + 'T12:00:00').getDay()];
-        // #41: the lecture's own time wins; else the class time on the day's first lecture.
-        const m = getLectureMeeting(cls, it, wd, !stamped.has(e.date));
+        // #41: the lecture's own time wins; else the class's time.
+        const m = getLectureMeeting(cls, it, wd);
         if (m.startTime) {
-          stamped.add(e.date);
           times = itemTimes({ kind: 'lecture', meetingStartTime: m.startTime, meetingEndTime: m.endTime });
         }
         // A title that's only "Lecture 3" isn't repeated ("Lecture 3: Lecture 3").
@@ -3103,15 +3101,13 @@ function classMeetsOnDate(cls, dateISO, weekdayName) {
 
 // #41: a lecture's own meetingStartTime/meetingEndTime, when it has both,
 // always wins, even on a day the class doesn't normally meet (a makeup
-// lecture). Otherwise the class's recurring time applies only on a day that
-// schedule covers, and only when inheritClass is true: callers pass false for
-// every lecture after the first on a date, which keeps upstream's rule that
-// the class time is stamped on the day's first lecture only.
-function getLectureMeeting(cls, lec, weekdayName, inheritClass = true) {
+// lecture). Otherwise the class's recurring time applies on a day that
+// schedule covers, to every lecture on that day without its own time.
+function getLectureMeeting(cls, lec, weekdayName) {
   if (lec.meetingStartTime && lec.meetingEndTime) {
     return { startTime: lec.meetingStartTime, endTime: lec.meetingEndTime };
   }
-  if (inheritClass && lec.date) {
+  if (lec.date) {
     if (weekdayName === undefined) weekdayName = WEEKDAY_NAMES[new Date(lec.date + 'T12:00:00').getDay()];
     if (classMeetsOnDate(cls, lec.date, weekdayName)) {
       return { startTime: cls.meetingStartTime, endTime: cls.meetingEndTime };
@@ -3149,11 +3145,10 @@ function getItemsForDate(sem, dateISO, filterClassId) {
     // Today, Tomorrow, month, and week all read this same list.
     if (isClassInactive(cls)) continue;
 
-    let firstLectureItemToday = null;
     for (const lec of (cls.lectures || [])) {
       if (lec.date === dateISO) {
         // #41: each lecture resolves its own time/location/instructor.
-        const meeting = getLectureMeeting(cls, lec, weekdayName, !firstLectureItemToday);
+        const meeting = getLectureMeeting(cls, lec, weekdayName);
         const item = {
           kind: 'lecture', title: lec.title, cls, lec,
           meetingStartTime: meeting.startTime,
@@ -3162,7 +3157,6 @@ function getItemsForDate(sem, dateISO, filterClassId) {
           professorName: getLectureProfessor(cls, lec),
         };
         items.push(item);
-        if (!firstLectureItemToday) firstLectureItemToday = item;
       }
     }
     for (const a of (cls.assignments || [])) {
