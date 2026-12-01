@@ -1073,6 +1073,49 @@ function setUiScaleFor(settings, value, isMobile) {
   settings.uiScale = value;
 }
 
+// #114 / #108: only `einkMode` is device-local (device-settings.json, never
+// synced). Every other setting, time format and interface scale included, stays
+// in the synced data.settings.
+const TIME_FORMATS = ['auto', '12h', '24h'];
+let timeFormatSetting = 'auto';
+
+function normalizeDeviceSettings(obj) {
+  const s = obj && typeof obj === 'object' ? obj : {};
+  return { einkMode: s.einkMode === true };
+}
+
+// Lifts the device-local keys out of data.settings (and out of a device file
+// written by the earlier fork layout) without touching any other key.
+//   settings   data.settings, mutated: einkMode removed, timeFormat/uiScaleMobile filled if absent
+//   deviceObj  parsed device-settings.json, or null when the file does not exist
+// Returns { device, deviceDirty, settingsDirty }: the clean device settings, whether
+// the device file must be rewritten, whether data.settings changed.
+function migrateDeviceSettings(settings, deviceObj, isMobile) {
+  let settingsDirty = false;
+  const hasFile = !!deviceObj && typeof deviceObj === 'object';
+  const device = normalizeDeviceSettings(hasFile ? deviceObj : settings);
+  if ('einkMode' in settings) { delete settings.einkMode; settingsDirty = true; }
+  let deviceDirty = !hasFile && device.einkMode; // first lift: create the file
+  if (hasFile) {
+    // Old fork layout: mobileScale (factor, e.g. 1.1) and timeFormat lived here.
+    if (isMobile && typeof deviceObj.mobileScale === 'number' && settings.uiScaleMobile === undefined) {
+      settings.uiScaleMobile = Math.round(deviceObj.mobileScale * 100);
+      settingsDirty = true;
+    }
+    if (TIME_FORMATS.includes(deviceObj.timeFormat) && settings.timeFormat === undefined) {
+      settings.timeFormat = deviceObj.timeFormat;
+      settingsDirty = true;
+    }
+    deviceDirty = Object.keys(deviceObj).some(k => k !== 'einkMode')
+      || (deviceObj.einkMode !== undefined && typeof deviceObj.einkMode !== 'boolean');
+  }
+  return { device, deviceDirty, settingsDirty };
+}
+
+function timeFormatFor(settings) {
+  return settings && TIME_FORMATS.includes(settings.timeFormat) ? settings.timeFormat : 'auto';
+}
+
 function safeFileName(name) {
   // Obsidian refuses a name ending in a dot or a space ("Book Club Jr.").
   return String(name || '').replace(/[\\/:*?"<>|#^[\]]/g, ' ').replace(/\s+/g, ' ').trim().replace(/[.\s]+$/, '') || 'Untitled';
@@ -2407,14 +2450,18 @@ function formatDateLong(isoDate) {
   return d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
 }
 
-// Stored as 24h "HH:MM"; displayed per locale. Anchored to an arbitrary date —
-// only the time-of-day portion is used.
+// Stored as 24h "HH:MM"; displayed per locale, or forced to 12h/24h by the
+// "Time format" setting. Anchored to an arbitrary date — only the time-of-day
+// portion is used.
 function formatTimeShort(hhmm) {
   if (!hhmm) return '';
   const [h, m] = hhmm.split(':').map(Number);
   if (Number.isNaN(h) || Number.isNaN(m)) return '';
   const d = new Date(2000, 0, 1, h, m);
-  return d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  const opts = { hour: 'numeric', minute: '2-digit' };
+  if (timeFormatSetting === '24h') opts.hour12 = false;
+  if (timeFormatSetting === '12h') opts.hour12 = true;
+  return d.toLocaleTimeString([], opts);
 }
 
 // 1.14.0: an exam's times, checked on save. Returns a message or ''.
@@ -3428,6 +3475,7 @@ class HoldCoursePlugin extends Plugin {
     this._agendaBlocks = new Set();
     this.applyEinkClass();
     this.applyUiScale();
+    this.applyTimeFormat();
 
     this.addSettingTab(new HoldCourseSettingTab(this.app, this));
 
@@ -3654,7 +3702,37 @@ class HoldCoursePlugin extends Plugin {
   }
 
   applyEinkClass() {
-    document.body.classList.toggle('hc-eink', this.data.settings.einkMode);
+    document.body.classList.toggle('hc-eink', this.device.einkMode);
+  }
+
+  applyTimeFormat() {
+    timeFormatSetting = timeFormatFor(this.data.settings);
+  }
+
+  // #114: device-local settings (einkMode only) live beside data.json in
+  // device-settings.json. loadData()/saveData() only touch data.json, so these
+  // go through the vault adapter. A missing or mangled file reads as null.
+  _deviceFilePath() {
+    return `${this.manifest.dir}/device-settings.json`;
+  }
+
+  async _loadDeviceFile() {
+    try {
+      const path = this._deviceFilePath();
+      if (!(await this.app.vault.adapter.exists(path))) return null;
+      return JSON.parse(await this.app.vault.adapter.read(path));
+    } catch (e) {
+      console.error('Hold Course: could not read device-settings.json', e);
+      return null;
+    }
+  }
+
+  async saveDeviceSettings() {
+    try {
+      await this.app.vault.adapter.write(this._deviceFilePath(), JSON.stringify(this.device, null, 2));
+    } catch (e) {
+      console.error('Hold Course: could not write device-settings.json', e);
+    }
   }
 
   // #13: zoom (not font-size) so text, icons, gaps, and padding all scale
@@ -3695,14 +3773,19 @@ class HoldCoursePlugin extends Plugin {
   // (LiveAQuietLife, 2026-10-03)
   async _loadAndNormalize() {
     this.data = await this.loadData() || { currentSemesterId: null, semesters: [] };
-    this.data.settings = this.data.settings || { einkMode: false };
+    this.data.settings = this.data.settings || {};
     // #13: additive — existing users' settings object already exists, so the
     // `||` above never runs for them. uiScale needs its own explicit check,
     // same principle as the migration functions below: only ever write keys
     // that were absent.
     if (this.data.settings.uiScale === undefined) this.data.settings.uiScale = 100;
+    // #114: lift only the device-local keys out of data.settings; every other
+    // key (templates, folders, custom types, grade scale ...) stays where it is.
+    const mig = migrateDeviceSettings(this.data.settings, await this._loadDeviceFile(), !!Platform.isMobile);
+    this.device = mig.device;
+    if (mig.deviceDirty) await this.saveDeviceSettings();
     // Additive migrations: only ever write keys that were absent.
-    let changed = this._migrateSemesters();
+    let changed = mig.settingsDirty || this._migrateSemesters();
     if (this._migrateDataVersion()) changed = true;
     const renames = this._migrateTypeClashes();
     if (renames.length) {
@@ -3786,6 +3869,7 @@ class HoldCoursePlugin extends Plugin {
       const changed = await this._loadAndNormalize();
       this.applyEinkClass();
       this.applyUiScale();
+      this.applyTimeFormat();
       if (changed) {
         await this.saveData(this.data);
       }
@@ -5328,13 +5412,29 @@ class HoldCourseSettingTab extends PluginSettingTab {
       .setName('Grayscale display mode')
       .setDesc('Increases text contrast and size for e-ink displays (e.g. Boox tablets) or a phone/tablet set to grayscale — both wash out low-contrast text the same way.')
       .addToggle((toggle) => toggle
-        .setValue(this.plugin.data.settings.einkMode)
+        .setValue(this.plugin.device.einkMode)
         .onChange(async (value) => {
-          this.plugin.data.settings.einkMode = value;
+          this.plugin.device.einkMode = value;
           this.plugin.applyEinkClass();
-          await this.plugin.save();
+          await this.plugin.saveDeviceSettings();
           // #68: colors set inline are picked at render time; repaint the
           // main view (save() already repaints Today).
+          this.plugin.refreshMainView();
+        }));
+
+    new Setting(containerEl)
+      .setName('Time format')
+      .setDesc('How lecture and meeting times are displayed. "Match system" follows your OS/Obsidian locale. Applies on every device.')
+      .addDropdown((dropdown) => dropdown
+        .addOption('auto', 'Match system')
+        .addOption('24h', '24-hour')
+        .addOption('12h', '12-hour (AM/PM)')
+        .setValue(timeFormatFor(this.plugin.data.settings))
+        .onChange(async (value) => {
+          if (value === 'auto') delete this.plugin.data.settings.timeFormat;
+          else this.plugin.data.settings.timeFormat = value;
+          this.plugin.applyTimeFormat();
+          await this.plugin.save();
           this.plugin.refreshMainView();
         }));
 
@@ -14190,7 +14290,10 @@ Object.assign(module.exports, {
   getLecturesDisplayed: typeof getLecturesDisplayed !== 'undefined' ? getLecturesDisplayed : undefined,
   getLectureAssignmentSections: typeof getLectureAssignmentSections !== 'undefined' ? getLectureAssignmentSections : undefined,
   HoldCourseView: typeof HoldCourseView !== 'undefined' ? HoldCourseView : undefined,
-  normalizeSettings: typeof normalizeSettings !== 'undefined' ? normalizeSettings : undefined,
+  normalizeDeviceSettings: typeof normalizeDeviceSettings !== 'undefined' ? normalizeDeviceSettings : undefined,
+  migrateDeviceSettings: typeof migrateDeviceSettings !== 'undefined' ? migrateDeviceSettings : undefined,
+  timeFormatFor: typeof timeFormatFor !== 'undefined' ? timeFormatFor : undefined,
+  uiScaleFor: typeof uiScaleFor !== 'undefined' ? uiScaleFor : undefined,
   splitFrontmatter: typeof splitFrontmatter !== 'undefined' ? splitFrontmatter : undefined,
   sanitizeNoteFilename: typeof sanitizeNoteFilename !== 'undefined' ? sanitizeNoteFilename : undefined,
   buildNoteStub: typeof buildNoteStub !== 'undefined' ? buildNoteStub : undefined,
