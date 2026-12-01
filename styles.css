@@ -804,6 +804,11 @@ body.is-phone .hc-class-person + .hc-class-person {
 }
 
 .hc-tab {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  white-space: nowrap;
   font-size: 13px;
   padding: 9px 16px;
   background: none;
@@ -814,6 +819,9 @@ body.is-phone .hc-class-person + .hc-class-person {
   font-family: inherit;
   transition: color 0.1s;
 }
+
+.hc-tab-icon { display: inline-flex; }
+.hc-tab-icon svg { width: 14px; height: 14px; }
 
 .hc-tab:hover { color: var(--text-normal); }
 .hc-tab--active { font-weight: 500; }

@@ -7980,8 +7980,16 @@ class HoldCourseView extends ItemView {
     // #67: Grades only for graded classes (Principle 5: silent when absent).
     if (isClassGraded(cls)) tabs.push('Grades');
     else if (this.currentTab === 'Grades') this.currentTab = 'Lectures';
+    // #50: Readings/Exams/Lectures reuse the #45 type icons so the two systems
+    // stay consistent; Assignments matches the nav bar's own 'list' icon.
+    const tabIcons = {
+      Lectures: typeIcon('Lecture'), Assignments: 'list', Readings: typeIcon('Reading'),
+      Exams: typeIcon('Exam'), Library: 'library-big', Grades: 'graduation-cap',
+    };
     for (const tab of tabs) {
-      const btn = tabRow.createEl('button', { cls: 'hc-tab', text: tab });
+      const btn = tabRow.createEl('button', { cls: 'hc-tab' });
+      setIcon(btn.createSpan({ cls: 'hc-tab-icon' }), tabIcons[tab]);
+      btn.createSpan({ text: tab });
       if (tab === this.currentTab) {
         btn.addClass('hc-tab--active');
         btn.style.color = accentText(color);
