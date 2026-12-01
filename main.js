@@ -23,6 +23,17 @@ const {
 const VIEW_TYPE = 'hold-course-view';
 const TODAY_VIEW_TYPE = 'hold-course-today';
 
+// #9: accentEink is a true neutral gray (R=G=B), not a darker shade of the hue.
+// Upstream's same-hue shades (1.15.0, #68) fix text contrast, but every one of
+// the six lands at grayscale luminance 0.098-0.116 (green 0.159), so on a gray
+// panel six classes read as one. The neutral steps below sit at relative
+// luminance 0.030-0.150, assigned zigzag across slot order so adjacent classes
+// are maximally apart; each still clears 4.5:1 on its own bg (worst: green,
+// 4.8). fillEink is the same ladder as a color-mix against the theme's text
+// colour, for fills that paint straight on the page (class bars, run rails),
+// so it works on dark themes too. ponytail: the exact grays are computed, not
+// yet device-confirmed on a Boox panel (Horus's palette is); a hue-to-gray
+// conversion is panel dependent. Confirm on the device and adjust here.
 // Discussion #18 (1.9.3): retuned so the six hues sit apart on the color
 // wheel. The old set paired teal with green and coral with pink, which read as
 // near-duplicates once users could pick colors side by side. Slot order is
@@ -31,12 +42,12 @@ const TODAY_VIEW_TYPE = 'hold-course-today';
 // white / #1e1e1e and on its own bg, except amber (3.7:1 on white), which is
 // unchanged from earlier versions.
 const COLOR_PALETTE = [
-  { name: 'amber',   accent: '#BA7517', accentDark: '#E5A34F', accentEink: '#854F0B', light: '#FAC775', bg: '#FAEEDA', text: '#633806' },
-  { name: 'blue',    accent: '#1D4ED8', accentDark: '#60A5FA', light: '#93C5FD', bg: '#EFF6FF', text: '#172554' },
-  { name: 'red',     accent: '#B91C1C', accentDark: '#F87171', light: '#FCA5A5', bg: '#FEF2F2', text: '#450A0A' },
-  { name: 'purple',  accent: '#6D28D9', accentDark: '#A78BFA', light: '#C4B5FD', bg: '#F5F3FF', text: '#2E1065' },
-  { name: 'magenta', accent: '#A21CAF', accentDark: '#E879F9', light: '#F0ABFC', bg: '#FDF4FF', text: '#4A044E' },
-  { name: 'green',   accent: '#15803D', accentDark: '#4ADE80', light: '#86EFAC', bg: '#F0FDF4', text: '#052E16' },
+  { name: 'amber',   accent: '#BA7517', accentDark: '#E5A34F', accentEink: '#303030', fillEink: 'color-mix(in srgb, var(--text-normal) 15%, transparent)', light: '#FAC775', bg: '#FAEEDA', text: '#633806' },
+  { name: 'blue',    accent: '#1D4ED8', accentDark: '#60A5FA', accentEink: '#5A5A5A', fillEink: 'color-mix(in srgb, var(--text-normal) 60%, transparent)', light: '#93C5FD', bg: '#EFF6FF', text: '#172554' },
+  { name: 'red',     accent: '#B91C1C', accentDark: '#F87171', accentEink: '#424242', fillEink: 'color-mix(in srgb, var(--text-normal) 30%, transparent)', light: '#FCA5A5', bg: '#FEF2F2', text: '#450A0A' },
+  { name: 'purple',  accent: '#6D28D9', accentDark: '#A78BFA', accentEink: '#646464', fillEink: 'color-mix(in srgb, var(--text-normal) 75%, transparent)', light: '#C4B5FD', bg: '#F5F3FF', text: '#2E1065' },
+  { name: 'magenta', accent: '#A21CAF', accentDark: '#E879F9', accentEink: '#4F4F4F', fillEink: 'color-mix(in srgb, var(--text-normal) 45%, transparent)', light: '#F0ABFC', bg: '#FDF4FF', text: '#4A044E' },
+  { name: 'green',   accent: '#15803D', accentDark: '#4ADE80', accentEink: '#6C6C6C', fillEink: 'color-mix(in srgb, var(--text-normal) 90%, transparent)', light: '#86EFAC', bg: '#F0FDF4', text: '#052E16' },
 ];
 
 const ASSIGNMENT_TYPE_STYLE = {
@@ -1895,6 +1906,12 @@ function isEink() {
 function accentText(color) {
   if (isDarkTheme()) return color.accentDark || color.accent;
   return isEink() ? (color.accentEink || color.accent) : color.accent;
+}
+
+// Class colour as a fill (bar, accent strip, rail, legend dot): the neutral
+// ladder in grayscale mode, the plain accent otherwise.
+function accentFill(color) {
+  return isEink() ? (color.fillEink || color.accent) : color.accent;
 }
 
 function typeText(style) {
@@ -7356,7 +7373,7 @@ class HoldCourseView extends ItemView {
     const ended = isGroupEnded(group, today);
     const card = container.createDiv('hc-class-card hc-group-card');
     if (ended && this.plugin.data.settings.dimFinished !== false) card.addClass('hc-class-card--finished');
-    card.createDiv('hc-class-bar').style.background = color.accent;
+    card.createDiv('hc-class-bar').style.background = accentFill(color);
     const body = card.createDiv('hc-class-body');
 
     const nameRow = body.createDiv('hc-class-name-row');
@@ -7435,7 +7452,7 @@ class HoldCourseView extends ItemView {
 
     const header = content.createDiv('hc-class-header');
     const topRow = header.createDiv('hc-class-header-code-row');
-    topRow.createDiv('hc-class-header-accent').style.background = color.accent;
+    topRow.createDiv('hc-class-header-accent').style.background = accentFill(color);
     topRow.createSpan({ cls: 'hc-class-header-code', text: 'Group' }).style.color = accentText(color);
 
     const actions = topRow.createDiv('hc-group-actions');
@@ -7708,7 +7725,7 @@ class HoldCourseView extends ItemView {
 
     // Color bar
     const bar = card.createDiv('hc-class-bar');
-    bar.style.background = color.accent;
+    bar.style.background = accentFill(color);
 
     // Card body
     const body = card.createDiv('hc-class-body');
@@ -7922,7 +7939,7 @@ class HoldCourseView extends ItemView {
 
     const codeRow = header.createDiv('hc-class-header-code-row');
     const accent = codeRow.createDiv('hc-class-header-accent');
-    accent.style.background = color.accent;
+    accent.style.background = accentFill(color);
     renderClassIcon(codeRow, cls);
     const codeEl = codeRow.createSpan({ cls: 'hc-class-header-code', text: cls.code });
     codeEl.style.color = accentText(color);
@@ -11156,7 +11173,7 @@ class HoldCourseView extends ItemView {
     const classGroup = legend.createDiv('hc-cal-legend-group');
     const classLabelEl = classGroup.createSpan({ cls: 'hc-cal-legend-grouplabel', text: 'Lectures' });
     labelFlipsAll(classLabelEl, this.calFilterClassIds, classes.map(c => c.id));
-    for (const cls of classes) addToggle(classGroup, this.calFilterClassIds, cls.id, classLabel(cls), getColor(cls.colorIndex).accent, null, cls);
+    for (const cls of classes) addToggle(classGroup, this.calFilterClassIds, cls.id, classLabel(cls), accentFill(getColor(cls.colorIndex)), null, cls);
 
     legend.createDiv('hc-cal-legend-sep');
 
@@ -11247,7 +11264,7 @@ class HoldCourseView extends ItemView {
           if (item.kind === 'lecture' || item.kind === 'meeting') pillCls += ' hc-cal-pill--lecture';
           if (runs[idx]) pillCls += ` hc-cal-run hc-cal-run--${runs[idx]}`;
           const pill = cell.createDiv(pillCls);
-          if (runs[idx]) pill.style.setProperty('--hc-run-color', getColor(item.cls.colorIndex).accent);
+          if (runs[idx]) pill.style.setProperty('--hc-run-color', accentFill(getColor(item.cls.colorIndex)));
           if (done) {
             pill.style.background = 'var(--background-modifier-border)';
             pill.style.color = 'var(--text-muted)';
@@ -11315,7 +11332,7 @@ class HoldCourseView extends ItemView {
         if (item.kind === 'lecture' || item.kind === 'meeting') weekPillCls += ' hc-cal-week-pill--lecture';
         if (weekRuns[idx]) weekPillCls += ` hc-cal-run hc-cal-run--${weekRuns[idx]}`;
         const pill = cell.createDiv(weekPillCls);
-        if (weekRuns[idx]) pill.style.setProperty('--hc-run-color', getColor(item.cls.colorIndex).accent);
+        if (weekRuns[idx]) pill.style.setProperty('--hc-run-color', accentFill(getColor(item.cls.colorIndex)));
         if (done) {
           pill.style.background = 'var(--background-modifier-border)';
           pill.style.color = 'var(--text-muted)';
@@ -11553,7 +11570,7 @@ class HoldCourseView extends ItemView {
       if (overdue) row.addClass('hc-cal-popover-item--overdue');
       if (popRuns[idx]) {
         row.addClass('hc-cal-run', `hc-cal-run--${popRuns[idx]}`);
-        row.style.setProperty('--hc-run-color', getColor(item.cls.colorIndex).accent);
+        row.style.setProperty('--hc-run-color', accentFill(getColor(item.cls.colorIndex)));
       }
 
       // Type icon, tinted with the item's calendar colour.
@@ -15623,6 +15640,8 @@ Object.assign(module.exports, {
   ASSIGNMENT_TYPES: typeof ASSIGNMENT_TYPES !== 'undefined' ? ASSIGNMENT_TYPES : undefined,
   isWeekendDate: typeof isWeekendDate !== 'undefined' ? isWeekendDate : undefined,
   getISOWeekNumber: typeof getISOWeekNumber !== 'undefined' ? getISOWeekNumber : undefined,
+  COLOR_PALETTE,
+  accentText,
   parseBulkLectures: typeof parseBulkLectures !== 'undefined' ? parseBulkLectures : undefined,
 });
 
