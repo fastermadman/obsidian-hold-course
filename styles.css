@@ -6,6 +6,12 @@
   flex-direction: column;
   height: 100%;
   overflow: hidden;
+  /* Obsidian's app.css sets user-select: none on <body> and opts back in only
+     for editable and reading-view content, so a plain ItemView gets no
+     selectable text for free. Decorative user-select: none rules on single
+     elements (.hc-bc-sep, sort headers) still win over this inherited value. */
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 /* --- Toolbar --------------------------------------------------------------- */
@@ -198,6 +204,9 @@ body.is-phone .hc-breadcrumb:empty {
   /* #40: stops scroll chaining into view-content, which dragged
      .hc-root out of position.  */
   overscroll-behavior-y: contain;
+  /* Lets the grids reflow on the PANE's width via @container, not the window's:
+     a viewport media query can't see a leaf squeezed between sidebars. */
+  container-type: inline-size;
 }
 
 /* --- Dashboard header ------------------------------------------------------ */
@@ -402,6 +411,16 @@ body.is-phone .hc-dash-actions {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
+}
+
+/* Container query, not a viewport media query: a pane can be narrow on any
+   platform (phone, or a desktop leaf squeezed by a sidebar), so this is not
+   gated to .is-mobile. */
+@container (max-width: 480px) {
+  .hc-class-grid,
+  .hc-today-strip {
+    grid-template-columns: 1fr;
+  }
 }
 
 .hc-class-card {
@@ -785,6 +804,11 @@ body.is-phone .hc-class-person + .hc-class-person {
 }
 
 .hc-tab {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  white-space: nowrap;
   font-size: 13px;
   padding: 9px 16px;
   background: none;
@@ -795,6 +819,9 @@ body.is-phone .hc-class-person + .hc-class-person {
   font-family: inherit;
   transition: color 0.1s;
 }
+
+.hc-tab-icon { display: inline-flex; }
+.hc-tab-icon svg { width: 14px; height: 14px; }
 
 .hc-tab:hover { color: var(--text-normal); }
 .hc-tab--active { font-weight: 500; }
@@ -1354,6 +1381,9 @@ body.is-mobile .hc-lecture-right {
 
 .hc-lecture-status {
   font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
 }
 
 .hc-lecture-status--done {
@@ -1491,6 +1521,9 @@ body.is-mobile .hc-lecture-right {
   font-family: inherit;
   font-weight: 500;
   transition: opacity 0.1s;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
 }
 
 .hc-lecture-status-btn:hover { opacity: 0.8; }
@@ -1734,8 +1767,14 @@ body.is-mobile .hc-lecture-right {
 
 .hc-assign-status {
   font-size: 12px;
-  display: inline-block;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
 }
+
+/* #51: status icon, one shape family so it doesn't fight the #45 type icons. */
+.hc-status-icon { display: inline-flex; }
+.hc-status-icon svg { width: 13px; height: 13px; }
 
 .hc-assign-status--not-started { color: var(--text-muted); }
 
@@ -3049,14 +3088,6 @@ body.is-mobile .hc-cal-nav-title {
 
 .hc-cal-popover-item:hover { background: var(--background-secondary); }
 
-.hc-cal-popover-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  flex-shrink: 0;
-  margin-top: 5px;
-}
-
 .hc-cal-popover-info {
   flex: 1;
   min-width: 0;
@@ -3225,6 +3256,9 @@ body.is-mobile .hc-cal-nav-title {
 /* --- Today Sidebar View ---------------------------------------------------- */
 
 .hc-today-root {
+  /* Sibling of .hc-root, not a child, so it needs its own selectable-text opt-in. */
+  user-select: text;
+  -webkit-user-select: text;
   padding: 12px 10px;
   display: flex;
   flex-direction: column;
@@ -3278,9 +3312,18 @@ body.is-mobile .hc-cal-nav-title {
   padding: 6px 8px;
   border-radius: 6px;
   display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.hc-today-pill-body {
+  display: flex;
   flex-direction: column;
   gap: 2px;
+  min-width: 0;
 }
+
+.hc-today-icon svg { width: 14px; height: 14px; }
 
 .hc-today-pill--lecture {
   border-radius: 20px;
@@ -4434,3 +4477,89 @@ body.is-phone .hc-courses-group-row { grid-template-columns: minmax(0, 1fr); gap
   color: var(--text-faint);
 }
 
+
+/* #45 assignment type icons. Shape carries the type distinction alongside the
+   existing colour (readable at a glance, and on e-ink where colour is weak).
+   The icon is tinted with the type's colour inline. */
+.hc-type-icon {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+.hc-type-icon svg {
+  width: 13px;
+  height: 13px;
+}
+
+/* Pills and the lecture-row type tag: icon + label on one line. */
+.hc-assign-pill,
+.hc-assign-type-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  vertical-align: top;
+}
+.hc-assign-pill--lg .hc-type-icon svg { width: 15px; height: 15px; }
+
+/* Calendar legend: icon replaces the colour dot for type toggles. */
+.hc-cal-legend-icon svg { width: 12px; height: 12px; }
+
+/* Month-grid pill: small type icon before the title. The pill stays
+   display:block so its own text-overflow: ellipsis keeps working. */
+.hc-cal-pill-icon { vertical-align: -2px; margin-right: 2px; }
+.hc-cal-pill-icon svg { width: 11px; height: 11px; }
+
+/* Calendar popover: icon in the old dot's slot. */
+.hc-cal-popover-icon { margin-top: 3px; }
+.hc-cal-popover-icon svg { width: 13px; height: 13px; }
+
+/* #44 class visual identity: a tinted icon (Lucide or literal symbol) next to
+   the class code wherever a class is named, and standing in for the colour dot
+   on mixed-class surfaces. The shape survives grayscale (e-ink); the tint
+   doesn't. */
+.hc-class-icon {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  vertical-align: -2px;
+}
+.hc-class-icon svg { width: 13px; height: 13px; }
+.hc-class-icon--literal {
+  font-size: 13px;
+  line-height: 1;
+}
+
+/* Class card: icon + code sit together, the more-button stays pushed right. */
+.hc-class-code-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+/* Breadcrumb class crumb and chips that now hold icon + code. */
+.hc-bc-class,
+.hc-assign-class-chip,
+.hc-resource-class-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.hc-today-row-icon svg { width: 13px; height: 13px; }
+.hc-today-row-icon.hc-class-icon--literal { font-size: 13px; }
+
+/* Class icon picker rows. */
+.hc-icon-suggestion { display: flex; align-items: center; gap: 10px; }
+.hc-icon-suggestion-preview { display: inline-flex; }
+.hc-icon-suggestion-preview svg { width: 16px; height: 16px; }
+
+/* Icon field in the class modal. */
+.hc-class-icon-field-preview {
+  display: inline-flex;
+  align-items: center;
+  min-width: 20px;
+  margin-right: 8px;
+  font-size: 15px;
+}
+.hc-class-icon-field-preview svg { width: 16px; height: 16px; }

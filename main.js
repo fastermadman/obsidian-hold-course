@@ -10,6 +10,7 @@ const {
   Notice,
   Menu,
   setIcon,
+  getIconIds,
   FuzzySuggestModal,
   AbstractInputSuggest,
   MarkdownRenderChild,
@@ -22,6 +23,17 @@ const {
 const VIEW_TYPE = 'hold-course-view';
 const TODAY_VIEW_TYPE = 'hold-course-today';
 
+// #9: accentEink is a true neutral gray (R=G=B), not a darker shade of the hue.
+// Upstream's same-hue shades (1.15.0, #68) fix text contrast, but every one of
+// the six lands at grayscale luminance 0.098-0.116 (green 0.159), so on a gray
+// panel six classes read as one. The neutral steps below sit at relative
+// luminance 0.030-0.150, assigned zigzag across slot order so adjacent classes
+// are maximally apart; each still clears 4.5:1 on its own bg (worst: green,
+// 4.8). fillEink is the same ladder as a color-mix against the theme's text
+// colour, for fills that paint straight on the page (class bars, run rails),
+// so it works on dark themes too. ponytail: the exact grays are computed, not
+// yet device-confirmed on a Boox panel (Horus's palette is); a hue-to-gray
+// conversion is panel dependent. Confirm on the device and adjust here.
 // Discussion #18 (1.9.3): retuned so the six hues sit apart on the color
 // wheel. The old set paired teal with green and coral with pink, which read as
 // near-duplicates once users could pick colors side by side. Slot order is
@@ -30,12 +42,12 @@ const TODAY_VIEW_TYPE = 'hold-course-today';
 // white / #1e1e1e and on its own bg, except amber (3.7:1 on white), which is
 // unchanged from earlier versions.
 const COLOR_PALETTE = [
-  { name: 'amber',   accent: '#BA7517', accentDark: '#E5A34F', accentEink: '#854F0B', light: '#FAC775', bg: '#FAEEDA', text: '#633806' },
-  { name: 'blue',    accent: '#1D4ED8', accentDark: '#60A5FA', light: '#93C5FD', bg: '#EFF6FF', text: '#172554' },
-  { name: 'red',     accent: '#B91C1C', accentDark: '#F87171', light: '#FCA5A5', bg: '#FEF2F2', text: '#450A0A' },
-  { name: 'purple',  accent: '#6D28D9', accentDark: '#A78BFA', light: '#C4B5FD', bg: '#F5F3FF', text: '#2E1065' },
-  { name: 'magenta', accent: '#A21CAF', accentDark: '#E879F9', light: '#F0ABFC', bg: '#FDF4FF', text: '#4A044E' },
-  { name: 'green',   accent: '#15803D', accentDark: '#4ADE80', light: '#86EFAC', bg: '#F0FDF4', text: '#052E16' },
+  { name: 'amber',   accent: '#BA7517', accentDark: '#E5A34F', accentEink: '#303030', fillEink: 'color-mix(in srgb, var(--text-normal) 15%, transparent)', light: '#FAC775', bg: '#FAEEDA', text: '#633806' },
+  { name: 'blue',    accent: '#1D4ED8', accentDark: '#60A5FA', accentEink: '#5A5A5A', fillEink: 'color-mix(in srgb, var(--text-normal) 60%, transparent)', light: '#93C5FD', bg: '#EFF6FF', text: '#172554' },
+  { name: 'red',     accent: '#B91C1C', accentDark: '#F87171', accentEink: '#424242', fillEink: 'color-mix(in srgb, var(--text-normal) 30%, transparent)', light: '#FCA5A5', bg: '#FEF2F2', text: '#450A0A' },
+  { name: 'purple',  accent: '#6D28D9', accentDark: '#A78BFA', accentEink: '#646464', fillEink: 'color-mix(in srgb, var(--text-normal) 75%, transparent)', light: '#C4B5FD', bg: '#F5F3FF', text: '#2E1065' },
+  { name: 'magenta', accent: '#A21CAF', accentDark: '#E879F9', accentEink: '#4F4F4F', fillEink: 'color-mix(in srgb, var(--text-normal) 45%, transparent)', light: '#F0ABFC', bg: '#FDF4FF', text: '#4A044E' },
+  { name: 'green',   accent: '#15803D', accentDark: '#4ADE80', accentEink: '#6C6C6C', fillEink: 'color-mix(in srgb, var(--text-normal) 90%, transparent)', light: '#86EFAC', bg: '#F0FDF4', text: '#052E16' },
 ];
 
 const ASSIGNMENT_TYPE_STYLE = {
@@ -45,6 +57,7 @@ const ASSIGNMENT_TYPE_STYLE = {
   'Exam':       { color: '#A0235F', colorDark: '#F088BB', bg: '#F8E4EF' },
   'Project':    { color: '#4A6FA5', colorDark: '#9BBCE9', colorEink: '#3A5A8A', bg: '#E4EBF5' },
   'Discussion': { color: '#5C7A00', colorDark: '#B3D45D', colorEink: '#4A6300', bg: '#EBF3D6' },
+  'Preparation':{ color: '#6D3B9E', colorDark: '#C0A0E6', bg: '#F0EAF9' },
   'Other':      { color: '#666666', colorDark: '#A8A8A8', bg: '#F0F0F0' },
 };
 
@@ -60,13 +73,13 @@ const CAL_KIND_OPTIONS = [
   { value: 'meeting',    label: 'Meetings' }, // #75: listed once a group exists
 ];
 
-const ASSIGNMENT_TYPES = ['Reading', 'Writing', 'Project', 'Discussion', 'Other'];
+const ASSIGNMENT_TYPES = ['Reading', 'Writing', 'Project', 'Discussion', 'Preparation', 'Other'];
 
 // The calendar legend's type dots, and the toggles the legend filter acts on.
 // 'Exam' isn't an assignment type, but the legend groups it with them (both are
 // due dates, not meetings), so it lives here too. A type outside this list
 // (custom types, #62; unknown types from external data, #68) folds into 'Other'.
-const CAL_LEGEND_TYPES = ['Reading', 'Writing', 'Discussion', 'Project', 'Exam', 'Other'];
+const CAL_LEGEND_TYPES = ['Reading', 'Writing', 'Discussion', 'Project', 'Exam', 'Preparation', 'Other'];
 
 // Exam types (2026-10-23): built-ins, then the user's own
 // (settings.customExamTypes), A–Z. "Exam" is the default; an exam with no
@@ -1895,9 +1908,113 @@ function accentText(color) {
   return isEink() ? (color.accentEink || color.accent) : color.accent;
 }
 
+// Class colour as a fill (bar, accent strip, rail, legend dot): the neutral
+// ladder in grayscale mode, the plain accent otherwise.
+function accentFill(color) {
+  return isEink() ? (color.fillEink || color.accent) : color.accent;
+}
+
 function typeText(style) {
   if (isDarkTheme()) return style.colorDark || style.color;
   return isEink() ? (style.colorEink || style.color) : style.color;
+}
+
+// #45: one Lucide icon per assignment type, so types are told apart by shape
+// (readable at a glance, and still distinct on e-ink where colour is weak).
+// 'Other' keeps a plain neutral circle on purpose rather than a stretched
+// metaphor; custom types (#62) share it, like they share the Other colour.
+// Exam/Quiz/Lecture are here because calendar items resolve through the same
+// lookup (see calItemIconKey).
+const ASSIGNMENT_TYPE_ICON = {
+  'Reading':     'book-open',
+  'Writing':     'pen-line',
+  'Project':     'folder',
+  'Discussion':  'messages-square',
+  'Preparation': 'notebook-pen',
+  'Quiz':        'list-checks',
+  'Exam':        'file-check',
+  'Lecture':     'presentation',
+  'Other':       'circle',
+};
+
+function typeIcon(type) {
+  return ASSIGNMENT_TYPE_ICON[type] || ASSIGNMENT_TYPE_ICON['Other'];
+}
+
+// The icon key a calendar item shows. Separate from calItemTypeKey(), which is
+// the legend-filter key and folds unknown types into 'Other'; meetings share
+// the Lecture icon (both are scheduled sessions, not due dates).
+function calItemIconKey(item) {
+  if (item.kind === 'lecture' || item.kind === 'meeting') return 'Lecture';
+  if (item.kind === 'exam') return 'Exam';
+  return (item.assignment && item.assignment.type) || 'Other';
+}
+
+// Shared type-icon renderer: every surface that shows a type goes through
+// this, mirroring how getTypeStyle() is the single colour lookup. The icon is
+// tinted with the type's own colour unless a colour override is given.
+function renderTypeIcon(parent, type, extraCls, colorOverride) {
+  const span = parent.createSpan({ cls: extraCls ? `hc-type-icon ${extraCls}` : 'hc-type-icon' });
+  setIcon(span, typeIcon(type));
+  span.style.color = colorOverride || typeText(getTypeStyle(type));
+  return span;
+}
+
+// The type pill (icon + label on a tinted background) as drawn in assignment
+// rows, the detail header and the global list.
+function renderTypePill(parent, type, opts = {}) {
+  const style = getTypeStyle(type);
+  const pill = parent.createSpan({ cls: opts.lg ? 'hc-assign-pill hc-assign-pill--lg' : 'hc-assign-pill' });
+  renderTypeIcon(pill, type);
+  pill.createSpan({ text: type || 'Other' });
+  pill.style.color = pillText(style);
+  pill.style.background = style.bg;
+  return pill;
+}
+
+// #44: class visual identity. `cls.icon` holds either a Lucide icon id or a
+// literal Unicode symbol (a symbol typed into the class code is a common
+// habit). Which one it is, is decided at render by membership in the Lucide id
+// set, cached once (~1900 ids).
+let _iconIdSet = null;
+function iconIdSet() {
+  if (!_iconIdSet) _iconIdSet = new Set(getIconIds());
+  return _iconIdSet;
+}
+
+function classIconRenderKind(v) {
+  if (!v) return 'none';
+  return iconIdSet().has(v) ? 'lucide' : 'literal';
+}
+
+// One resolver for every surface, mirroring renderTypeIcon(). Tinted with the
+// class colour so the shape survives grayscale (e-ink) where the tint doesn't.
+// `opts.fallback` is a Lucide id used when the class has no icon; without one
+// nothing is rendered (the caller keeps its colour-only look). Returns the
+// element or null.
+function renderClassIcon(parent, cls, opts = {}) {
+  const extra = opts.extraCls ? ` ${opts.extraCls}` : '';
+  const tint = opts.tint === false ? null
+    : (opts.color || (cls ? accentText(getColor(cls.colorIndex)) : null));
+  const kind = classIconRenderKind(cls && cls.icon);
+  if (kind === 'lucide') {
+    const span = parent.createSpan({ cls: `hc-class-icon${extra}` });
+    setIcon(span, cls.icon);
+    if (tint) span.style.color = tint;
+    return span;
+  }
+  if (kind === 'literal') {
+    const span = parent.createSpan({ cls: `hc-class-icon hc-class-icon--literal${extra}`, text: cls.icon });
+    if (tint) span.style.color = tint;
+    return span;
+  }
+  if (opts.fallback) {
+    const span = parent.createSpan({ cls: `hc-class-icon${extra}` });
+    setIcon(span, opts.fallback);
+    if (tint) span.style.color = tint;
+    return span;
+  }
+  return null;
 }
 
 // Text on a pastel pill (its own light bg), which stays light in both themes,
@@ -2382,11 +2499,11 @@ function getAllAssignments(semester, activeOnly = false) {
     if (activeOnly && isClassInactive(cls)) continue;
     const classInactive = isClassInactive(cls);
     for (const a of (cls.assignments || [])) {
-      all.push({ ...a, classId: cls.id, classCode: classLabel(cls), colorIndex: cls.colorIndex, classInactive });
+      all.push({ ...a, classId: cls.id, classCode: classLabel(cls), colorIndex: cls.colorIndex, classIcon: cls.icon, classInactive });
     }
     for (const lec of (cls.lectures || [])) {
       for (const a of (lec.assignments || [])) {
-        all.push({ ...a, classId: cls.id, classCode: classLabel(cls), colorIndex: cls.colorIndex, classInactive, lectureId: lec.id });
+        all.push({ ...a, classId: cls.id, classCode: classLabel(cls), colorIndex: cls.colorIndex, classIcon: cls.icon, classInactive, lectureId: lec.id });
       }
     }
   }
@@ -2403,7 +2520,7 @@ function getAllDeadlineItems(semester) {
   for (const cls of (semester.classes || [])) {
     if (isClassInactive(cls)) continue;
     for (const e of (cls.exams || [])) {
-      all.push({ ...e, kind: 'exam', classId: cls.id, classCode: classLabel(cls), colorIndex: cls.colorIndex });
+      all.push({ ...e, kind: 'exam', classId: cls.id, classCode: classLabel(cls), colorIndex: cls.colorIndex, classIcon: cls.icon });
     }
   }
   return all;
@@ -2576,7 +2693,13 @@ function splitBulkLine(line, defaultYear) {
 function parseBulkLectures(text, opts) {
   const startDate = (opts && opts.startDate) || '';
   const meetingDays = (opts && opts.meetingDays) || [];
-  const patternActive = !!startDate && meetingDays.length > 0;
+  // #66: gate on the day *numbers*, not the raw names. A meetingDays entry
+  // outside {Mon..Sun} (a full "Monday" from a sync or a hand-edited data.json;
+  // the chip picker only writes DAYS) passes a .length check but drops out of
+  // this filter, leaving patternActive true with nothing for nextSlot() to
+  // land on: an unbounded loop on the UI thread.
+  const dayNums = meetingDays.map(d => BULK_DAY_NUM[d]).filter(n => n !== undefined);
+  const patternActive = !!startDate && dayNums.length > 0;
   const defaultYear = startDate ? +startDate.slice(0, 4) : new Date().getFullYear();
 
   let lines = text.split('\n').map(l => l.replace(/\s+$/, ''));
@@ -2585,12 +2708,15 @@ function parseBulkLectures(text, opts) {
 
   let cursor = null;
   if (patternActive) {
-    const dayNums = meetingDays.map(d => BULK_DAY_NUM[d]).filter(n => n !== undefined);
     const start = new Date(startDate + 'T12:00:00');
     cursor = { date: start, dayNums };
   }
   const nextSlot = () => {
-    while (!cursor.dayNums.includes(cursor.date.getDay())) cursor.date.setDate(cursor.date.getDate() + 1);
+    // Bounded at 7: a full week covers any weekday set (belt and braces).
+    let guard = 0;
+    while (!cursor.dayNums.includes(cursor.date.getDay()) && guard++ < 7) {
+      cursor.date.setDate(cursor.date.getDate() + 1);
+    }
     const iso = makeISO(cursor.date.getFullYear(), cursor.date.getMonth() + 1, cursor.date.getDate());
     cursor.date.setDate(cursor.date.getDate() + 1);
     return iso;
@@ -2711,6 +2837,26 @@ function cycleStatus(status) {
   if (status === 'not-started') return 'in-progress';
   if (status === 'in-progress') return 'done';
   return 'not-started';
+}
+
+// #51: one shape family for the 3 states, escalating mark, so it doesn't
+// fight #45's type icons when both sit in the same row. Exams are two-state.
+const STATUS_ICON = {
+  'not-started': 'circle',
+  'in-progress': 'circle-dashed',
+  'done':        'circle-check',
+};
+
+function statusIcon(status) {
+  return STATUS_ICON[status] || STATUS_ICON['not-started'];
+}
+
+// Prepends the status icon to an already-built status chip/button. It
+// inherits the chip's per-state colour via currentColor: no inline tint.
+function renderStatusIcon(el, status) {
+  const span = el.createSpan({ cls: 'hc-status-icon' });
+  setIcon(span, statusIcon(status));
+  el.prepend(span);
 }
 
 function formatDateLong(isoDate) {
@@ -3654,10 +3800,18 @@ function renderTodayItem(container, item, onClick, opts = {}) {
   }
   if (item.kind === 'lecture' || item.kind === 'meeting') pill.addClass('hc-today-pill--lecture');
 
-  const titleEl = pill.createDiv({ cls: 'hc-today-item-title', text: item.title });
+  // #44: the meta line below already names the type, so the icon slot shows
+  // the class; without a class icon it keeps the type icon.
+  const todayIconColor = isDone ? 'var(--text-muted)' : style.color;
+  if (!renderClassIcon(pill, item.cls, { extraCls: 'hc-today-icon', color: todayIconColor })) {
+    renderTypeIcon(pill, calItemIconKey(item), 'hc-today-icon', todayIconColor);
+  }
+  const body = pill.createDiv('hc-today-pill-body');
+
+  const titleEl = body.createDiv({ cls: 'hc-today-item-title', text: item.title });
   if (isDone) titleEl.style.textDecoration = 'line-through';
 
-  const meta = pill.createDiv({ cls: 'hc-today-item-meta' });
+  const meta = body.createDiv({ cls: 'hc-today-item-meta' });
   meta.setText(itemMetaText(item) + (opts.note ? ' · ' + opts.note : ''));
 
   // #24: term-window flag, missing from this view in the original sweep —
@@ -4680,6 +4834,7 @@ class HoldCoursePlugin extends Plugin {
       endDate: classData.endDate || '',
       meetingStartTime: classData.meetingStartTime || '',
       meetingEndTime: classData.meetingEndTime || '',
+      icon: (classData.icon || '').trim(),
       lectures: [],
       assignments: [],
       exams: [],
@@ -6865,7 +7020,9 @@ class HoldCourseView extends ItemView {
       const cls = sem.classes.find(c => c.id === this.currentClassId);
       if (cls) {
         bc.createSpan({ cls: 'hc-bc-sep', text: '›' });
-        const span = bc.createSpan({ cls: 'hc-bc-current', text: classLabel(cls) });
+        const span = bc.createSpan({ cls: 'hc-bc-current hc-bc-class' });
+        renderClassIcon(span, cls);
+        span.createSpan({ text: classLabel(cls) });
         span.style.color = accentText(getColor(cls.colorIndex));
         span.style.fontWeight = '500';
         span.style.fontSize = '12px';
@@ -6876,7 +7033,9 @@ class HoldCourseView extends ItemView {
       const cls = sem.classes.find(c => c.id === this.currentClassId);
       if (cls) {
         bc.createSpan({ cls: 'hc-bc-sep', text: '›' });
-        const clsBtn = bc.createEl('button', { cls: 'hc-bc-link', text: classLabel(cls) });
+        const clsBtn = bc.createEl('button', { cls: 'hc-bc-link hc-bc-class' });
+        renderClassIcon(clsBtn, cls);
+        clsBtn.createSpan({ text: classLabel(cls) });
         clsBtn.style.color = accentText(getColor(cls.colorIndex));
         clsBtn.style.fontWeight = '500';
         clsBtn.addEventListener('click', () => this.navigate('class', cls.id));
@@ -6898,7 +7057,9 @@ class HoldCourseView extends ItemView {
         const bcResult = this.plugin.findAssignment(sem.id, cls.id, this.currentAssignmentId);
         const bcIsReading = !!(bcResult && bcResult.assignment && bcResult.assignment.type === 'Reading');
         bc.createSpan({ cls: 'hc-bc-sep', text: '›' });
-        const clsBtn = bc.createEl('button', { cls: 'hc-bc-link', text: classLabel(cls) });
+        const clsBtn = bc.createEl('button', { cls: 'hc-bc-link hc-bc-class' });
+        renderClassIcon(clsBtn, cls);
+        clsBtn.createSpan({ text: classLabel(cls) });
         clsBtn.style.color = accentText(getColor(cls.colorIndex));
         clsBtn.style.fontWeight = '500';
         clsBtn.addEventListener('click', () => {
@@ -6914,7 +7075,9 @@ class HoldCourseView extends ItemView {
       const cls = sem.classes.find(c => c.id === this.currentClassId);
       if (cls) {
         bc.createSpan({ cls: 'hc-bc-sep', text: '›' });
-        const clsBtn = bc.createEl('button', { cls: 'hc-bc-link', text: classLabel(cls) });
+        const clsBtn = bc.createEl('button', { cls: 'hc-bc-link hc-bc-class' });
+        renderClassIcon(clsBtn, cls);
+        clsBtn.createSpan({ text: classLabel(cls) });
         clsBtn.style.color = accentText(getColor(cls.colorIndex));
         clsBtn.style.fontWeight = '500';
         clsBtn.addEventListener('click', () => {
@@ -6930,7 +7093,9 @@ class HoldCourseView extends ItemView {
       const cls = sem.classes.find(c => c.id === this.currentClassId);
       if (cls) {
         bc.createSpan({ cls: 'hc-bc-sep', text: '›' });
-        const clsBtn = bc.createEl('button', { cls: 'hc-bc-link', text: classLabel(cls) });
+        const clsBtn = bc.createEl('button', { cls: 'hc-bc-link hc-bc-class' });
+        renderClassIcon(clsBtn, cls);
+        clsBtn.createSpan({ text: classLabel(cls) });
         clsBtn.style.color = accentText(getColor(cls.colorIndex));
         clsBtn.style.fontWeight = '500';
         clsBtn.addEventListener('click', () => {
@@ -7208,7 +7373,7 @@ class HoldCourseView extends ItemView {
     const ended = isGroupEnded(group, today);
     const card = container.createDiv('hc-class-card hc-group-card');
     if (ended && this.plugin.data.settings.dimFinished !== false) card.addClass('hc-class-card--finished');
-    card.createDiv('hc-class-bar').style.background = color.accent;
+    card.createDiv('hc-class-bar').style.background = accentFill(color);
     const body = card.createDiv('hc-class-body');
 
     const nameRow = body.createDiv('hc-class-name-row');
@@ -7287,7 +7452,7 @@ class HoldCourseView extends ItemView {
 
     const header = content.createDiv('hc-class-header');
     const topRow = header.createDiv('hc-class-header-code-row');
-    topRow.createDiv('hc-class-header-accent').style.background = color.accent;
+    topRow.createDiv('hc-class-header-accent').style.background = accentFill(color);
     topRow.createSpan({ cls: 'hc-class-header-code', text: 'Group' }).style.color = accentText(color);
 
     const actions = topRow.createDiv('hc-group-actions');
@@ -7480,8 +7645,11 @@ class HoldCourseView extends ItemView {
       for (const a of shown) {
         const info = getDueInfo(a.dueDate);
         const row = overdueCol.createDiv('hc-today-row');
-        const dot = row.createDiv('hc-today-dot');
-        dot.style.background = info ? info.color : '#999';
+        // #44: the class icon replaces the urgency dot when the class has one.
+        if (!renderClassIcon(row, { icon: a.classIcon, colorIndex: a.colorIndex }, { extraCls: 'hc-today-row-icon' })) {
+          const dot = row.createDiv('hc-today-dot');
+          dot.style.background = info ? info.color : '#999';
+        }
         row.createSpan({ cls: 'hc-today-title', text: a.title });
         const dateEl = row.createSpan({ cls: 'hc-today-date', text: formatDate(a.dueDate) });
         if (info) dateEl.style.color = info.color;
@@ -7499,8 +7667,11 @@ class HoldCourseView extends ItemView {
       for (const a of dueToday) {
         const info = getDueInfo(a.dueDate);
         const row = leftCol.createDiv('hc-today-row');
-        const dot = row.createDiv('hc-today-dot');
-        dot.style.background = info ? info.color : '#999';
+        // #44: the class icon replaces the urgency dot when the class has one.
+        if (!renderClassIcon(row, { icon: a.classIcon, colorIndex: a.colorIndex }, { extraCls: 'hc-today-row-icon' })) {
+          const dot = row.createDiv('hc-today-dot');
+          dot.style.background = info ? info.color : '#999';
+        }
         row.createSpan({ cls: 'hc-today-title', text: a.title });
       }
     } else {
@@ -7515,8 +7686,11 @@ class HoldCourseView extends ItemView {
       for (const a of comingUp) {
         const info = getDueInfo(a.dueDate);
         const row = rightCol.createDiv('hc-today-row');
-        const dot = row.createDiv('hc-today-dot');
-        dot.style.background = info ? info.color : '#999';
+        // #44: the class icon replaces the urgency dot when the class has one.
+        if (!renderClassIcon(row, { icon: a.classIcon, colorIndex: a.colorIndex }, { extraCls: 'hc-today-row-icon' })) {
+          const dot = row.createDiv('hc-today-dot');
+          dot.style.background = info ? info.color : '#999';
+        }
         row.createSpan({ cls: 'hc-today-title', text: a.title });
         const dateEl = row.createSpan({ cls: 'hc-today-date', text: formatDate(a.dueDate) });
         if (info) dateEl.style.color = info.color;
@@ -7551,14 +7725,16 @@ class HoldCourseView extends ItemView {
 
     // Color bar
     const bar = card.createDiv('hc-class-bar');
-    bar.style.background = color.accent;
+    bar.style.background = accentFill(color);
 
     // Card body
     const body = card.createDiv('hc-class-body');
 
     // Code row with more button
     const codeRow = body.createDiv('hc-class-card-header');
-    const codeEl = codeRow.createDiv({ cls: 'hc-class-code', text: cls.code });
+    const codeWrap = codeRow.createDiv('hc-class-code-wrap');
+    renderClassIcon(codeWrap, cls);
+    const codeEl = codeWrap.createDiv({ cls: 'hc-class-code', text: cls.code });
     codeEl.style.color = accentText(color);
 
     const moreBtn = codeRow.createEl('button', { cls: 'hc-card-more-btn' });
@@ -7763,7 +7939,8 @@ class HoldCourseView extends ItemView {
 
     const codeRow = header.createDiv('hc-class-header-code-row');
     const accent = codeRow.createDiv('hc-class-header-accent');
-    accent.style.background = color.accent;
+    accent.style.background = accentFill(color);
+    renderClassIcon(codeRow, cls);
     const codeEl = codeRow.createSpan({ cls: 'hc-class-header-code', text: cls.code });
     codeEl.style.color = accentText(color);
 
@@ -7894,8 +8071,16 @@ class HoldCourseView extends ItemView {
     // #67: Grades only for graded classes (Principle 5: silent when absent).
     if (isClassGraded(cls)) tabs.push('Grades');
     else if (this.currentTab === 'Grades') this.currentTab = 'Lectures';
+    // #50: Readings/Exams/Lectures reuse the #45 type icons so the two systems
+    // stay consistent; Assignments matches the nav bar's own 'list' icon.
+    const tabIcons = {
+      Lectures: typeIcon('Lecture'), Assignments: 'list', Readings: typeIcon('Reading'),
+      Exams: typeIcon('Exam'), Library: 'library-big', Grades: 'graduation-cap',
+    };
     for (const tab of tabs) {
-      const btn = tabRow.createEl('button', { cls: 'hc-tab', text: tab });
+      const btn = tabRow.createEl('button', { cls: 'hc-tab' });
+      setIcon(btn.createSpan({ cls: 'hc-tab-icon' }), tabIcons[tab]);
+      btn.createSpan({ text: tab });
       if (tab === this.currentTab) {
         btn.addClass('hc-tab--active');
         btn.style.color = accentText(color);
@@ -8083,6 +8268,7 @@ class HoldCourseView extends ItemView {
 
     const statusEl = right.createDiv({ cls: `hc-lecture-status hc-lecture-status--${lec.status} hc-status-clickable` });
     statusEl.setText(statusLabel(lec.status));
+    renderStatusIcon(statusEl, lec.status);
     statusEl.setAttribute('aria-label', 'Click to change status');
     statusEl.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -8208,6 +8394,7 @@ class HoldCourseView extends ItemView {
 
     const statusBtn = actionsRow.createEl('button', { cls: `hc-lecture-status-btn hc-lecture-status-btn--${lec.status}` });
     statusBtn.setText(statusLabel(lec.status));
+    renderStatusIcon(statusBtn, lec.status);
     statusBtn.addEventListener('click', () => {
       lec.status = cycleStatus(lec.status);
       this.plugin.save();
@@ -8317,7 +8504,9 @@ class HoldCourseView extends ItemView {
       const aRow = container.createDiv('hc-lecture-assign-row hc-lecture-assign-row--clickable');
       aRow.addEventListener('click', () => this.navigate('assignment', cls.id, lec.id, a.id));
       if (a.type) {
-        aRow.createSpan({ cls: 'hc-assign-type-pill', text: a.type });
+        const typePill = aRow.createSpan({ cls: 'hc-assign-type-pill' });
+        renderTypeIcon(typePill, a.type);
+        typePill.createSpan({ text: a.type });
       }
       const aInfo = aRow.createDiv('hc-lecture-assign-info');
       const aTitleRow = aInfo.createDiv('hc-title-flag-row');
@@ -8418,9 +8607,9 @@ class HoldCourseView extends ItemView {
           if (type === this.classAssignFilterType) item.addClass('hc-sem-drop-item--active');
           const icon = item.createSpan({ cls: 'hc-sem-drop-icon' });
           if (type === this.classAssignFilterType) setIcon(icon, 'check');
-          const style = getTypeStyle(type);
+          renderTypeIcon(item, type);
           const lbl = item.createSpan({ text: type });
-          lbl.style.color = typeText(style);
+          lbl.style.color = typeText(getTypeStyle(type));
           item.addEventListener('click', () => { this.classAssignFilterType = type; close(); this.render(); });
         }
       });
@@ -8457,7 +8646,6 @@ class HoldCourseView extends ItemView {
   }
 
   _renderAssignmentRow(container, assignment, lectureLabel, sem, cls) {
-    const typeStyle = getTypeStyle(assignment.type);
     const info = assignment.dueDate ? getDueInfo(assignment.dueDate) : null;
 
     const row = container.createDiv('hc-assign-row');
@@ -8465,9 +8653,7 @@ class HoldCourseView extends ItemView {
     if (assignment.type === 'Writing') row.addClass('hc-assign-row--writing');
 
     // Left: type pill
-    const pill = row.createSpan({ cls: 'hc-assign-pill', text: assignment.type || 'Other' });
-    pill.style.color = pillText(typeStyle);
-    pill.style.background = typeStyle.bg;
+    renderTypePill(row, assignment.type);
 
     // Middle: title, lecture, grade (once done)
     const mid = row.createDiv('hc-assign-mid');
@@ -8513,6 +8699,7 @@ class HoldCourseView extends ItemView {
 
     const statusEl = right.createDiv({ cls: `hc-assign-status hc-assign-status--${assignment.status} hc-status-clickable` });
     statusEl.setText(statusLabel(assignment.status));
+    renderStatusIcon(statusEl, assignment.status);
     statusEl.setAttribute('aria-label', 'Click to change status');
     statusEl.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -8713,6 +8900,7 @@ class HoldCourseView extends ItemView {
 
     const statusEl = right.createDiv({ cls: `hc-assign-status hc-assign-status--${assignment.status} hc-status-clickable` });
     statusEl.setText(statusLabel(assignment.status));
+    renderStatusIcon(statusEl, assignment.status);
     statusEl.setAttribute('aria-label', 'Click to change status');
     statusEl.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -8751,7 +8939,6 @@ class HoldCourseView extends ItemView {
 
     const { assignment, lectureId } = result;
     const color = getColor(cls.colorIndex);
-    const typeStyle = getTypeStyle(assignment.type);
 
     // Top bar: back button + prev/next nav
     // #57: step within the item's own tab — Readings among Readings, the rest
@@ -8808,9 +8995,7 @@ class HoldCourseView extends ItemView {
 
     // Type pill + title
     const titleRow = content.createDiv('hc-assign-detail-title-row');
-    const pill = titleRow.createSpan({ cls: 'hc-assign-pill hc-assign-pill--lg', text: assignment.type || 'Other' });
-    pill.style.color = pillText(typeStyle);
-    pill.style.background = typeStyle.bg;
+    renderTypePill(titleRow, assignment.type, { lg: true });
 
     const assignTitleFlagRow = content.createDiv('hc-title-flag-row');
     assignTitleFlagRow.createDiv({ cls: 'hc-lecture-detail-title', text: assignment.title });
@@ -8845,6 +9030,7 @@ class HoldCourseView extends ItemView {
 
     const statusBtn = actionsRow.createEl('button', { cls: `hc-lecture-status-btn hc-lecture-status-btn--${assignment.status}` });
     statusBtn.setText(statusLabel(assignment.status));
+    renderStatusIcon(statusBtn, assignment.status);
     statusBtn.addEventListener('click', () => {
       assignment.status = cycleStatus(assignment.status);
       this.plugin.save();
@@ -9328,6 +9514,7 @@ class HoldCourseView extends ItemView {
       cls: `hc-assign-status hc-assign-status--${exam.status === 'done' ? 'done' : 'not-started'} hc-status-clickable hc-exam-status`,
     });
     statusEl.setText(exam.status === 'done' ? 'Done' : 'Mark done');
+    renderStatusIcon(statusEl, exam.status === 'done' ? 'done' : 'not-started');
     statusEl.setAttribute('aria-label', 'Click to change status');
     statusEl.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -9399,6 +9586,7 @@ class HoldCourseView extends ItemView {
       cls: `hc-lecture-status-btn hc-lecture-status-btn--${exam.status === 'done' ? 'done' : 'not-started'}`,
     });
     doneBtn.setText(exam.status === 'done' ? 'Done' : 'Mark done');
+    renderStatusIcon(doneBtn, exam.status === 'done' ? 'done' : 'not-started');
     doneBtn.addEventListener('click', () => {
       exam.status = exam.status === 'done' ? 'not-started' : 'done';
       this.plugin.save();
@@ -9573,7 +9761,9 @@ class HoldCourseView extends ItemView {
       for (const classId of resource.classIds) {
         const c = sem.classes.find(x => x.id === classId);
         if (c) {
-          const chip = chipsEl.createSpan({ cls: 'hc-resource-class-chip', text: classLabel(c) });
+          const chip = chipsEl.createSpan({ cls: 'hc-resource-class-chip' });
+          renderClassIcon(chip, c);
+          chip.createSpan({ text: classLabel(c) });
           chip.style.color = accentText(getColor(c.colorIndex));
           chip.style.background = getColor(c.colorIndex).bg;
         }
@@ -9699,7 +9889,9 @@ class HoldCourseView extends ItemView {
       for (const classId of resource.classIds) {
         const c = sem.classes.find(x => x.id === classId);
         if (c) {
-          const chip = chipsRow.createSpan({ cls: 'hc-resource-class-chip', text: classLabel(c) });
+          const chip = chipsRow.createSpan({ cls: 'hc-resource-class-chip' });
+          renderClassIcon(chip, c);
+          chip.createSpan({ text: classLabel(c) });
           chip.style.color = accentText(getColor(c.colorIndex));
           chip.style.background = getColor(c.colorIndex).bg;
         }
@@ -9799,7 +9991,9 @@ class HoldCourseView extends ItemView {
       for (const { assignment, refCls, lectureLabel } of allRefs) {
         const refRow = refList.createDiv('hc-resource-ref-row');
 
-        const chip = refRow.createSpan({ cls: 'hc-resource-class-chip', text: classLabel(refCls) });
+        const chip = refRow.createSpan({ cls: 'hc-resource-class-chip' });
+        renderClassIcon(chip, refCls);
+        chip.createSpan({ text: classLabel(refCls) });
         chip.style.color = accentText(getColor(refCls.colorIndex));
         chip.style.background = getColor(refCls.colorIndex).bg;
 
@@ -10150,13 +10344,13 @@ class HoldCourseView extends ItemView {
         dropEl.createDiv('hc-sem-drop-divider');
 
         for (const type of getAssignmentTypes(this.plugin)) { // #62
-          const typeStyle = getTypeStyle(type);
           const item = dropEl.createDiv('hc-sem-drop-item');
           if (type === this.globalAssignFilterType) item.addClass('hc-sem-drop-item--active');
           const icon = item.createSpan({ cls: 'hc-sem-drop-icon' });
           if (type === this.globalAssignFilterType) setIcon(icon, 'check');
+          renderTypeIcon(item, type);
           const lbl = item.createSpan({ text: type });
-          lbl.style.color = typeText(typeStyle);
+          lbl.style.color = typeText(getTypeStyle(type));
           item.addEventListener('click', () => {
             this.globalAssignFilterType = type;
             close();
@@ -10308,7 +10502,6 @@ class HoldCourseView extends ItemView {
       const cls = classes.find(c => c.id === a.classId);
       if (!cls) continue;
 
-      const typeStyle = getTypeStyle(a.type);
       const info      = a.dueDate ? getDueInfo(a.dueDate) : null;
       const color     = getColor(cls.colorIndex);
 
@@ -10324,14 +10517,14 @@ class HoldCourseView extends ItemView {
       if (a.classInactive) row.addClass('hc-atable-row--done');
 
       // Code
-      const codeEl = row.createDiv({ cls: 'hc-atable-code', text: classLabel(cls) });
+      const codeEl = row.createDiv({ cls: 'hc-atable-code' });
+      renderClassIcon(codeEl, cls);
+      codeEl.createSpan({ text: classLabel(cls) });
       codeEl.style.color = accentText(color);
 
       // Type pill — same treatment as the card list it replaces.
       const pillCell = row.createDiv('hc-atable-typecell');
-      const pill = pillCell.createSpan({ cls: 'hc-assign-pill', text: a.type || 'Other' });
-      pill.style.color = pillText(typeStyle);
-      pill.style.background = typeStyle.bg;
+      renderTypePill(pillCell, a.type);
 
       // Title + lecture context. Context moves under the title rather than
       // taking its own column: it's the widest field with the least sorting
@@ -10373,6 +10566,8 @@ class HoldCourseView extends ItemView {
       // Status — click to cycle, same as the list this replaces.
       const statusEl = row.createDiv({ cls: `hc-atable-status hc-assign-status--${a.status} hc-status-clickable` });
       statusEl.setText(statusLabel(a.status));
+      renderStatusIcon(statusEl, a.status);
+      renderStatusIcon(statusEl, a.status);
       statusEl.setAttribute('aria-label', 'Click to change status');
       statusEl.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -10668,7 +10863,9 @@ class HoldCourseView extends ItemView {
         semCell.createSpan({ cls: 'hc-courses-sem-tag', text: 'Undated' });
       }
 
-      const codeEl = row.createDiv({ cls: 'hc-courses-code', text: cls.code });
+      const codeEl = row.createDiv({ cls: 'hc-courses-code' });
+      renderClassIcon(codeEl, cls);
+      codeEl.createSpan({ text: cls.code });
       codeEl.style.color = accentText(getColor(cls.colorIndex));
 
       row.createDiv({ cls: 'hc-courses-name', text: cls.name });
@@ -10921,6 +11118,20 @@ class HoldCourseView extends ItemView {
     return this._applyCalKindFilter(this._applyCalLegendFilter(getDayItems(this.plugin, sem, dateISO, this.calFilterClassId)));
   }
 
+  // #44: mixed-class context, so the class icon leads. Lectures and meetings
+  // show the class icon alone (the Lecture icon when the class has none);
+  // assignments and exams show class icon + type icon.
+  _renderCalPillIcons(pill, item, color) {
+    if (item.kind === 'lecture' || item.kind === 'meeting') {
+      if (!renderClassIcon(pill, item.cls, { extraCls: 'hc-cal-pill-icon', color })) {
+        renderTypeIcon(pill, calItemIconKey(item), 'hc-cal-pill-icon', color);
+      }
+      return;
+    }
+    renderClassIcon(pill, item.cls, { extraCls: 'hc-cal-pill-icon', color });
+    renderTypeIcon(pill, calItemIconKey(item), 'hc-cal-pill-icon', color);
+  }
+
   _renderCalLegend(content, sem) {
     const classes = sem.classes || [];
     const groups = groupsForSemester(this.plugin.data.groups, sem, getTodayISO());
@@ -10929,10 +11140,14 @@ class HoldCourseView extends ItemView {
     const legend = content.createDiv('hc-cal-legend');
 
     // One toggle entry; `flags` is the on/off map it flips.
-    const addToggle = (parent, flags, key, labelText, dotColor) => {
+    // #44/#45: a type toggle shows its type icon; a class toggle shows the
+    // class icon when it has one (shape survives e-ink); otherwise the dot.
+    const addToggle = (parent, flags, key, labelText, dotColor, iconType, iconCls) => {
       const item = parent.createDiv('hc-cal-legend-item');
       if (!flags[key]) item.addClass('hc-cal-legend-item--off');
-      item.createDiv('hc-cal-legend-dot').style.background = dotColor;
+      if (iconType) renderTypeIcon(item, iconType, 'hc-cal-legend-icon');
+      else if (iconCls && renderClassIcon(item, iconCls, { extraCls: 'hc-cal-legend-icon' })) { /* icon drawn */ }
+      else item.createDiv('hc-cal-legend-dot').style.background = dotColor;
       item.createSpan({ cls: 'hc-cal-legend-label', text: labelText });
       item.addEventListener('click', () => { flags[key] = !flags[key]; this.render(); });
     };
@@ -10958,7 +11173,7 @@ class HoldCourseView extends ItemView {
     const classGroup = legend.createDiv('hc-cal-legend-group');
     const classLabelEl = classGroup.createSpan({ cls: 'hc-cal-legend-grouplabel', text: 'Lectures' });
     labelFlipsAll(classLabelEl, this.calFilterClassIds, classes.map(c => c.id));
-    for (const cls of classes) addToggle(classGroup, this.calFilterClassIds, cls.id, classLabel(cls), getColor(cls.colorIndex).accent);
+    for (const cls of classes) addToggle(classGroup, this.calFilterClassIds, cls.id, classLabel(cls), accentFill(getColor(cls.colorIndex)), null, cls);
 
     legend.createDiv('hc-cal-legend-sep');
 
@@ -10969,7 +11184,7 @@ class HoldCourseView extends ItemView {
     for (const type of CAL_LEGEND_TYPES) {
       // #62: custom types share the Other color.
       const label = type === 'Other' && getCustomTypes(this.plugin).length ? 'Other & custom' : type;
-      addToggle(typeGroup, this.calFilterTypes, type, label, getTypeStyle(type).color);
+      addToggle(typeGroup, this.calFilterTypes, type, label, getTypeStyle(type).color, type);
     }
 
     if (groups.length) {
@@ -11049,7 +11264,7 @@ class HoldCourseView extends ItemView {
           if (item.kind === 'lecture' || item.kind === 'meeting') pillCls += ' hc-cal-pill--lecture';
           if (runs[idx]) pillCls += ` hc-cal-run hc-cal-run--${runs[idx]}`;
           const pill = cell.createDiv(pillCls);
-          if (runs[idx]) pill.style.setProperty('--hc-run-color', getColor(item.cls.colorIndex).accent);
+          if (runs[idx]) pill.style.setProperty('--hc-run-color', accentFill(getColor(item.cls.colorIndex)));
           if (done) {
             pill.style.background = 'var(--background-modifier-border)';
             pill.style.color = 'var(--text-muted)';
@@ -11058,7 +11273,8 @@ class HoldCourseView extends ItemView {
             pill.style.background = style.bg;
             pill.style.color = overdue ? dueRed(true) : style.color;
           }
-          pill.setText(calItemDisplayTitle(item));
+          this._renderCalPillIcons(pill, item, done ? 'var(--text-muted)' : overdue ? dueRed(true) : style.color);
+          pill.createSpan({ text: calItemDisplayTitle(item) });
         });
 
         if (extra > 0) {
@@ -11116,7 +11332,7 @@ class HoldCourseView extends ItemView {
         if (item.kind === 'lecture' || item.kind === 'meeting') weekPillCls += ' hc-cal-week-pill--lecture';
         if (weekRuns[idx]) weekPillCls += ` hc-cal-run hc-cal-run--${weekRuns[idx]}`;
         const pill = cell.createDiv(weekPillCls);
-        if (weekRuns[idx]) pill.style.setProperty('--hc-run-color', getColor(item.cls.colorIndex).accent);
+        if (weekRuns[idx]) pill.style.setProperty('--hc-run-color', accentFill(getColor(item.cls.colorIndex)));
         if (done) {
           pill.style.background = 'var(--background-modifier-border)';
           pill.style.color = 'var(--text-muted)';
@@ -11125,7 +11341,8 @@ class HoldCourseView extends ItemView {
           pill.style.background = style.bg;
           pill.style.color = overdue ? dueRed(true) : style.color;
         }
-        pill.setText(calItemDisplayTitle(item));
+        this._renderCalPillIcons(pill, item, done ? 'var(--text-muted)' : overdue ? dueRed(true) : style.color);
+        pill.createSpan({ text: calItemDisplayTitle(item) });
       });
     }
   }
@@ -11255,13 +11472,13 @@ class HoldCourseView extends ItemView {
         typeDropEl.createDiv('hc-sem-drop-divider');
 
         for (const type of getAssignmentTypes(this.plugin)) { // #62
-          const typeStyle = getTypeStyle(type);
           const item = typeDropEl.createDiv('hc-sem-drop-item');
           if (type === this.calFilterType) item.addClass('hc-sem-drop-item--active');
           const icon = item.createSpan({ cls: 'hc-sem-drop-icon' });
           if (type === this.calFilterType) setIcon(icon, 'check');
+          renderTypeIcon(item, type);
           const lbl = item.createSpan({ text: type });
-          lbl.style.color = typeText(typeStyle);
+          lbl.style.color = typeText(getTypeStyle(type));
           item.addEventListener('click', () => { this.calFilterType = type; closeTypeDrop(); this.render(); });
         }
 
@@ -11353,12 +11570,16 @@ class HoldCourseView extends ItemView {
       if (overdue) row.addClass('hc-cal-popover-item--overdue');
       if (popRuns[idx]) {
         row.addClass('hc-cal-run', `hc-cal-run--${popRuns[idx]}`);
-        row.style.setProperty('--hc-run-color', getColor(item.cls.colorIndex).accent);
+        row.style.setProperty('--hc-run-color', accentFill(getColor(item.cls.colorIndex)));
       }
 
-      // Type-colored dot
-      const dot = row.createDiv('hc-cal-popover-dot');
-      dot.style.background = style.color;
+      // Type icon, tinted with the item's calendar colour.
+      // #44: the row's text label already names the kind/type, so the icon
+      // slot shows the class; without a class icon it keeps the type icon.
+      const popIconColor = overdue ? dueRed(true) : style.color;
+      if (!renderClassIcon(row, item.cls, { extraCls: 'hc-cal-popover-icon', color: popIconColor })) {
+        renderTypeIcon(row, calItemIconKey(item), 'hc-cal-popover-icon', popIconColor);
+      }
 
       const info = row.createDiv('hc-cal-popover-info');
       const kindText = item.kind === 'lecture' ? 'Lecture'
@@ -11905,6 +12126,7 @@ class AddClassModal extends Modal {
       taName: '', taEmail: '', taOfficeHours: '',
       meetingDays: [],
       location: '', startDate: '', endDate: '', meetingStartTime: '', meetingEndTime: '',
+      icon: '',
       trackGrades: true,
       credits: '', finalGrade: '',               // #67
       trackAttendance: false, attendanceMin: '', // #72
@@ -11975,6 +12197,8 @@ class AddClassModal extends Modal {
       text.setPlaceholder('https://www.coursera.org/learn/...').setValue(this.formData.courseUrl).onChange(v => this.formData.courseUrl = v);
       urlInput(text.inputEl);
     });
+
+    this._renderClassIconField(contentEl); // #44
 
     // #12: on by default — matches current behavior for every class no one
     // touches this for. Off hides Grade everywhere for this class (Grade
@@ -12171,6 +12395,7 @@ class EditClassModal extends Modal {
       endDate: cls.endDate || '',
       meetingStartTime: cls.meetingStartTime || '',
       meetingEndTime: cls.meetingEndTime || '',
+      icon: cls.icon || '',
       trackGrades: isClassGraded(cls),
       // #67: kept while Track grades is off, like #25's hidden schedule fields.
       credits: cls.credits != null ? String(cls.credits) : '',
@@ -12242,6 +12467,8 @@ class EditClassModal extends Modal {
       text.setValue(this.formData.courseUrl).onChange(v => this.formData.courseUrl = v);
       urlInput(text.inputEl);
     });
+
+    this._renderClassIconField(contentEl); // #44
 
     this._renderSyllabusNoteField(contentEl); // #44 A
 
@@ -12432,6 +12659,7 @@ class EditClassModal extends Modal {
       endDate: this.formData.endDate,
       meetingStartTime: this.formData.meetingStartTime,
       meetingEndTime: this.formData.meetingEndTime,
+      icon: (this.formData.icon || '').trim(),
     });
     // #12: presence-based, same as removed — updateClass's Object.assign
     // can't delete a key, so handled directly on the live class object.
@@ -13148,6 +13376,31 @@ function _renderFooter(contentEl, saveLabel, onSave) {
   cancelBtn.addEventListener('click', () => this.close());
   const saveBtn = footer.createEl('button', { cls: 'hc-btn hc-btn--primary', text: saveLabel });
   saveBtn.addEventListener('click', onSave);
+}
+
+// #44: shared by Add/EditClassModal. Reads/writes this.formData.icon; opens
+// the Lucide/symbol picker and previews the current choice.
+function _renderClassIconField(contentEl) {
+  const setting = new Setting(contentEl)
+    .setName('Icon')
+    .setDesc('A Lucide icon or a typed symbol, shown next to this class everywhere. Optional.');
+  const preview = setting.controlEl.createSpan({ cls: 'hc-class-icon-field-preview' });
+  const btn = setting.controlEl.createEl('button', { cls: 'hc-btn hc-btn--sm' });
+  const refresh = () => {
+    preview.empty();
+    const v = this.formData.icon;
+    if (classIconRenderKind(v) === 'lucide') setIcon(preview, v);
+    else if (v) preview.setText(v);
+    btn.setText(v ? 'Change' : 'Choose icon');
+  };
+  btn.addEventListener('click', () => {
+    new ClassIconSuggestModal(
+      this.app,
+      (val) => { this.formData.icon = val; refresh(); },
+      () => { this.formData.icon = ''; refresh(); },
+    ).open();
+  });
+  refresh();
 }
 
 class AddLectureModal extends Modal {
@@ -14527,6 +14780,42 @@ class MyCopySuggest extends AbstractInputSuggest {
   }
 }
 
+// ─── Class icon picker (#44) ─────────────────────────────────────────────────
+
+class ClassIconSuggestModal extends FuzzySuggestModal {
+  constructor(app, onChoose, onRemove) {
+    super(app);
+    this.onChoose = onChoose;
+    this.onRemove = onRemove;
+    this.setPlaceholder('Search Lucide icons, or type a symbol and use the button below…');
+  }
+
+  onOpen() {
+    super.onOpen();
+    const footer = this.modalEl.createDiv('hc-suggest-footer');
+    const symBtn = footer.createEl('button', { cls: 'hc-btn hc-btn--sm', text: 'Use typed symbol' });
+    symBtn.addEventListener('click', () => {
+      const v = (this.inputEl?.value || '').trim();
+      if (!v) { new Notice('Type a symbol in the search box first.'); return; }
+      this.close();
+      this.onChoose(v);
+    });
+    const rmBtn = footer.createEl('button', { cls: 'hc-btn hc-btn--sm', text: 'Remove icon' });
+    rmBtn.addEventListener('click', () => { this.close(); this.onRemove(); });
+  }
+
+  getItems() { return getIconIds(); }
+  getItemText(id) { return id; }
+
+  renderSuggestion(match, el) {
+    el.addClass('hc-icon-suggestion');
+    setIcon(el.createSpan({ cls: 'hc-icon-suggestion-preview' }), match.item);
+    el.createSpan({ text: match.item });
+  }
+
+  onChooseItem(id) { this.onChoose(id); }
+}
+
 // ─── Vault file suggester ─────────────────────────────────────────────────────
 
 class VaultLinkSuggestModal extends FuzzySuggestModal {
@@ -15284,6 +15573,8 @@ for (const Cls of DRAGGABLE_MODALS) {
 AddSemesterModal.prototype._renderFooter    = _renderFooter;
 EditSemesterModal.prototype._renderFooter   = _renderFooter;
 AddClassModal.prototype._renderFooter       = _renderFooter;
+AddClassModal.prototype._renderClassIconField  = _renderClassIconField;
+EditClassModal.prototype._renderClassIconField = _renderClassIconField;
 EditClassModal.prototype._renderFooter      = _renderFooter;
 AddLectureModal.prototype._renderFooter     = _renderFooter;
 EditLectureModal.prototype._renderFooter    = _renderFooter;
@@ -15349,6 +15640,8 @@ Object.assign(module.exports, {
   ASSIGNMENT_TYPES: typeof ASSIGNMENT_TYPES !== 'undefined' ? ASSIGNMENT_TYPES : undefined,
   isWeekendDate: typeof isWeekendDate !== 'undefined' ? isWeekendDate : undefined,
   getISOWeekNumber: typeof getISOWeekNumber !== 'undefined' ? getISOWeekNumber : undefined,
+  COLOR_PALETTE,
+  accentText,
   parseBulkLectures: typeof parseBulkLectures !== 'undefined' ? parseBulkLectures : undefined,
 });
 
