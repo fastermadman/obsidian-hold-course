@@ -12,7 +12,7 @@ easy to find, easy to re-apply, and easy to drop once upstream has it.
 
 ## The patch stack (#113)
 
-The fork lives on branch `stack`: upstream's release tag, then our commits, in this order.
+Today the fork lives on branch `stack`; after the switch below it is `main`: upstream's release tag, then our commits, in this order.
 
 1. **Fork-only files** (nothing upstream owns): `test/`, `plans/`, `.github/`, `install.sh`, `CLAUDE.md`, `FORK.md`, `.upstream-seen`, `LICENSE` (owner line added, "LiveAQuietLife" kept), README credit, manifest (`its-hold-course`, version `<upstream>-fm.N`).
 2. **One test-hooks commit**: the `Object.assign(module.exports, {…})` block at the end of `main.js`. Every name is `typeof`-guarded, so the block never changes when a feature adds or removes a function; a name not on the stack yet is `undefined` and its tests stay red.
@@ -25,15 +25,37 @@ The pre-stack history is kept as tag `fork-legacy-<date>` on the old `main`.
 ```bash
 git config rerere.enabled true                 # once; remembers conflict resolutions
 git fetch upstream --tags
-git branch stack-backup stack                  # cheap undo
-git rebase --onto <new tag> <old tag> stack    # old tag = contents of .upstream-seen
+git branch stack-backup main                   # cheap undo
+git rebase --onto <new tag> <old tag> main     # (`stack` until the switch) old tag = contents of .upstream-seen
 # resolve per commit, `git rebase --continue`; rerere replays earlier resolutions
 node --check main.js && node --test --test-timeout=20000 test/*.test.js
 echo <new tag> > .upstream-seen && git commit -am "fork: upstream <new tag> seen"
-git push --force-with-lease origin stack
+git push --force-with-lease origin main   # `stack` until the switch
 ```
 
 Tests: always pass `--test-timeout=20000`. Until the #66 fix is re-applied, `bulk-lectures-daynum` spins in an unbounded loop (upstream bug, reproduced on 1.15.0) and would hang a plain `node --test`.
+
+### Switching `main` to the stack (#120)
+
+**Status: prepared, not run.** Waits for (1) the rest of #119 (navigation model, Horus button: both open owner decisions) and (2) the owner's device tests on Mac and Boox against real data (backup first, runbook in #86). Only the owner runs steps 2-3: they force-push `main`.
+
+Before: `git tag -l 'fork-legacy-*'` must show the tag (`fork-legacy-20261201`, `8b1ca81`); `node --check main.js && node --test --test-timeout=20000 test/*.test.js` on `stack` reports the same red set as listed in #113 (or fewer).
+
+1. Pause the weekly job (`gh workflow disable upstream-watch`), so it does not run mid-switch.
+2. Make `main` the stack. Preferred (the old `main` is archived in the tag, nothing is rebased by hand):
+   ```bash
+   git fetch origin
+   git branch main-legacy origin/main            # local safety copy; the tag is the archive
+   git push origin origin/stack:refs/heads/main --force-with-lease=main:<sha of origin/main>
+   ```
+   GitHub may refuse a force-push to a protected `main`: lift the protection for the push, then restore it.
+3. Delete `stack` only after step 2 is checked: `gh api -X DELETE repos/fastermadman/obsidian-hold-course/git/refs/heads/stack`. Open PRs against `stack` are retargeted to `main` first (`gh api -X PATCH repos/.../pulls/N -f base=main`).
+4. Verify: `git log origin/main --oneline | head` equals the old `stack` head; `node --check main.js`; tests as above; trigger `gh workflow run upstream-watch` (expect "No new upstream release" while `.upstream-seen` = 1.15.0); `gh workflow enable upstream-watch`.
+5. From now on PRs target `main`; `Closes #N` works again (no manual closing). Replace "`stack`" with "`main`" in the recipe above and in `CLAUDE.md`.
+6. Close #104, #85 and #103 with one summary comment each; close #113 and #120.
+7. Rollback: `git push origin fork-legacy-20261201:refs/heads/main --force` (owner only). The Boox keeps working meanwhile: it runs `install.sh` output, not the branch.
+
+Dry-run the recipe once against a fake newer tag before the switch (goal metric of #113): `git tag 1.15.1-fake upstream/main && git rebase --onto 1.15.1-fake 1.15.0 <scratch copy of stack>`, then delete the tag.
 
 ### State of the stack on 1.15.0
 
