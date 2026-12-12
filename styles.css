@@ -4611,3 +4611,30 @@ body.is-phone .hc-courses-group-row { grid-template-columns: minmax(0, 1fr); gap
   flex: 1 1 auto;
   min-width: 0;
 }
+
+/* E-ink marker: class color fields are hatched or outlined instead of filled,
+   so e-ink mode is visible at a glance. !important beats the inline colors. */
+body.hc-eink .hc-class-bar,
+body.hc-eink .hc-class-header-accent,
+body.hc-eink .hc-arrange-bar {
+  background: repeating-linear-gradient(45deg, var(--text-normal) 0 1px, transparent 1px 3px) !important;
+}
+body.hc-eink .hc-class-bar { height: 6px; }
+body.hc-eink .hc-class-header-accent,
+body.hc-eink .hc-arrange-bar { width: 6px; }
+
+body.hc-eink .hc-today-dot,
+body.hc-eink .hc-cal-legend-dot {
+  box-sizing: border-box;
+  background: transparent !important;
+  border: 1.5px solid var(--text-normal);
+}
+
+body.hc-eink .hc-lecture-badge,
+body.hc-eink .hc-resource-class-chip,
+body.hc-eink .hc-today-pill--lecture,
+body.hc-eink .hc-cal-pill--lecture,
+body.hc-eink .hc-cal-week-pill--lecture {
+  background: transparent !important;
+  border: 1px solid var(--text-normal);
+}
