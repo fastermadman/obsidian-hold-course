@@ -2758,6 +2758,32 @@ function isOutsideClassWindow(dueDate, cls) {
   return dueDate < cls.startDate || dueDate > cls.endDate;
 }
 
+// Assignment-type icons (Lucide, via Obsidian's setIcon). Off by default;
+// follows grayscale display mode when that is on, because colour is not
+// there to tell the types apart. Custom types have no icon and keep text.
+const ASSIGNMENT_TYPE_ICONS = {
+  Reading: 'book-open',
+  Writing: 'pencil',
+  Project: 'layers',
+  Discussion: 'message-square',
+  Other: 'more-horizontal',
+};
+
+function typeIconsOn(settings) {
+  return !!(settings && (settings.showTypeIcons || settings.einkMode));
+}
+
+// Fills a type pill with the type's icon (label kept as tooltip and
+// aria-label) or with its name when icons are off or the type is custom.
+function fillTypePill(pill, type, settings) {
+  const icon = typeIconsOn(settings) ? ASSIGNMENT_TYPE_ICONS[type] : null;
+  if (!icon) { pill.setText(type); return; }
+  pill.addClass('hc-assign-pill--icon');
+  pill.setAttribute('aria-label', type);
+  pill.setAttribute('title', type);
+  setIcon(pill, icon);
+}
+
 // Small standalone flag icon, rendered next to a title — deliberately NOT
 // merged into getDueInfo()'s due-note badge. That badge answers "how soon,"
 // this answers "does it even fit the term" — two different questions, kept
@@ -7962,6 +7988,18 @@ class HoldCourseSettingTab extends PluginSettingTab {
           this.plugin.refreshMainView();
         }));
 
+    // Off by default; grayscale display mode shows icons regardless.
+    new Setting(containerEl)
+      .setName('Show icons on assignment types')
+      .setDesc('Shows an icon instead of the type name on assignment pills. Always on while grayscale display mode is on.')
+      .addToggle((toggle) => toggle
+        .setValue(!!this.plugin.data.settings.showTypeIcons)
+        .onChange(async (value) => {
+          this.plugin.data.settings.showTypeIcons = value;
+          await this.plugin.save();
+          this.plugin.refreshMainView();
+        }));
+
     // #13: replaces the flat 1.1em guess from #4 with an actual adjustable
     // range — that flat bump was hard to judge by eye, either barely
     // noticeable or too much, with no room to tune it. Chromium-only (zoom):
@@ -10638,7 +10676,7 @@ class HoldCourseView extends ItemView {
       const aRow = container.createDiv('hc-lecture-assign-row hc-lecture-assign-row--clickable');
       aRow.addEventListener('click', () => this.navigate('assignment', cls.id, lec.id, a.id));
       if (a.type) {
-        aRow.createSpan({ cls: 'hc-assign-type-pill', text: a.type });
+        fillTypePill(aRow.createSpan({ cls: 'hc-assign-type-pill' }), a.type, this.plugin.data.settings);
       }
       const aInfo = aRow.createDiv('hc-lecture-assign-info');
       const aTitleRow = aInfo.createDiv('hc-title-flag-row');
@@ -10798,7 +10836,8 @@ class HoldCourseView extends ItemView {
     if (assignment.type === 'Writing') row.addClass('hc-assign-row--writing');
 
     // Left: type pill
-    const pill = row.createSpan({ cls: 'hc-assign-pill', text: assignment.type || 'Other' });
+    const pill = row.createSpan({ cls: 'hc-assign-pill' });
+    fillTypePill(pill, assignment.type || 'Other', this.plugin.data.settings);
     pill.style.color = pillText(typeStyle);
     pill.style.background = typeStyle.bg;
 
@@ -11161,7 +11200,8 @@ class HoldCourseView extends ItemView {
 
     // Type pill + title
     const titleRow = content.createDiv('hc-assign-detail-title-row');
-    const pill = titleRow.createSpan({ cls: 'hc-assign-pill hc-assign-pill--lg', text: assignment.type || 'Other' });
+    const pill = titleRow.createSpan({ cls: 'hc-assign-pill hc-assign-pill--lg' });
+    fillTypePill(pill, assignment.type || 'Other', this.plugin.data.settings);
     pill.style.color = pillText(typeStyle);
     pill.style.background = typeStyle.bg;
 
@@ -12523,7 +12563,8 @@ class HoldCourseView extends ItemView {
 
       // Type pill — same treatment as the card list it replaces.
       const pillCell = row.createDiv('hc-atable-typecell');
-      const pill = pillCell.createSpan({ cls: 'hc-assign-pill', text: a.type || 'Other' });
+      const pill = pillCell.createSpan({ cls: 'hc-assign-pill' });
+      fillTypePill(pill, a.type || 'Other', this.plugin.data.settings);
       pill.style.color = pillText(typeStyle);
       pill.style.background = typeStyle.bg;
 
