@@ -2743,7 +2743,10 @@ function getDueInfo(isoDate) {
   const red       = dueRed(false);
   const redNote   = (isEink() && isDarkTheme()) ? '#F87171' : '#A32D2D';
   if (diff < 0)  return { label: `${dateStr} · overdue`, color: red, note: 'Overdue', noteColor: redNote, urgency: 'overdue' };
-  if (diff === 0) return { label: `${dateStr} · today`,   color: red, note: 'Today',   noteColor: redNote, urgency: 'today' };
+  // Due today is orange, so it reads as "now" without sharing overdue's red.
+  const orange     = isDarkTheme() ? '#F0884A' : (isEink() ? '#A8431A' : '#D9622B');
+  const orangeNote = isDarkTheme() ? '#F0884A' : '#A8431A';
+  if (diff === 0) return { label: `${dateStr} · today`,   color: orange, note: 'Today',   noteColor: orangeNote, urgency: 'today' };
   if (diff === 1) return { label: `${dateStr} · tomorrow`,color: amber, note: 'Tomorrow',noteColor: amberNote, urgency: 'soon' };
   if (diff <= 7)  return { label: `${dateStr} · ${diff} days`, color: amber, note: `${diff} days`, noteColor: amberNote, urgency: 'soon' };
   return { label: dateStr, color: 'var(--text-muted)', note: `${diff} days`, noteColor: 'var(--text-faint)', urgency: 'upcoming' };
