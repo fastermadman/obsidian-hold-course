@@ -4771,7 +4771,21 @@ function renderTodayItem(container, item, onClick, opts = {}) {
   if (isDone) titleEl.style.textDecoration = 'line-through';
 
   const meta = pill.createDiv({ cls: 'hc-today-item-meta' });
-  meta.setText(itemMetaText(item) + (opts.note ? ' · ' + opts.note : ''));
+  const typeIcon = item.kind === 'assignment' && typeIconsOn(opts.settings)
+    ? ASSIGNMENT_TYPE_ICONS[item.assignment.type] : null;
+  if (typeIcon) {
+    // Icons on: the type word becomes an icon after the first "·".
+    const time = formatItemTime(itemTimes(item));
+    meta.createSpan({ text: classLabel(item.cls) + ' ·' });
+    const iconEl = meta.createSpan({ cls: 'hc-today-type-icon' });
+    iconEl.setAttribute('aria-label', item.assignment.type);
+    iconEl.setAttribute('title', item.assignment.type);
+    setIcon(iconEl, typeIcon);
+    const rest = [time, opts.note].filter(Boolean).join(' · ');
+    if (rest) meta.createSpan({ text: '· ' + rest });
+  } else {
+    meta.setText(itemMetaText(item) + (opts.note ? ' · ' + opts.note : ''));
+  }
 
   // #24: term-window flag, missing from this view in the original sweep —
   // the pill layout doesn't use the hc-title-flag-row wrapper the other
@@ -4783,19 +4797,6 @@ function renderTodayItem(container, item, onClick, opts = {}) {
     renderTermWindowFlag(meta, item.assignment.dueDate, item.cls, isDone);
   } else if (item.kind === 'exam') {
     renderTermWindowFlag(meta, item.exam.dueDate, item.cls, isDone);
-  }
-
-  // Type icon in the pill's bottom-right corner (same setting as the type
-  // pills), so it stays clear of the title and meta text.
-  if (item.kind === 'assignment' && typeIconsOn(opts.settings)) {
-    const icon = ASSIGNMENT_TYPE_ICONS[item.assignment.type];
-    if (icon) {
-      pill.addClass('hc-today-pill--typed');
-      const iconEl = pill.createDiv({ cls: 'hc-today-type-icon' });
-      iconEl.setAttribute('aria-label', item.assignment.type);
-      iconEl.setAttribute('title', item.assignment.type);
-      setIcon(iconEl, icon);
-    }
   }
 
   if (opts.subline) row.createDiv({ cls: 'hc-agenda-subline', text: opts.subline });
@@ -10401,7 +10402,24 @@ class HoldCourseView extends ItemView {
     if (lecReadingCount > 0) countParts.push(`${lecReadingCount} ${lecReadingCount === 1 ? 'reading' : 'readings'}`);
     if (lecOtherCount > 0) countParts.push(`${lecOtherCount} ${lecOtherCount === 1 ? 'assignment' : 'assignments'}`);
     if (countParts.length > 0) {
-      right.createDiv({ cls: 'hc-lecture-assign-count', text: countParts.join(', ') });
+      const countEl = right.createDiv({ cls: 'hc-lecture-assign-count' });
+      if (typeIconsOn(this.plugin.data.settings)) {
+        // Icons on: icon + number per kind, e.g. book 3 · pencil 2.
+        const kinds = [
+          [lecReadingCount, 'Reading', 'reading', 'readings'],
+          [lecOtherCount, 'Writing', 'assignment', 'assignments'],
+        ].filter(k => k[0] > 0);
+        kinds.forEach(([n, iconType, one, many], idx) => {
+          if (idx > 0) countEl.createSpan({ text: ' · ' });
+          const part = countEl.createSpan({ cls: 'hc-lecture-count-part' });
+          part.setAttribute('aria-label', `${n} ${n === 1 ? one : many}`);
+          part.setAttribute('title', `${n} ${n === 1 ? one : many}`);
+          setIcon(part.createSpan({ cls: 'hc-lecture-count-icon' }), ASSIGNMENT_TYPE_ICONS[iconType]);
+          part.createSpan({ text: String(n) });
+        });
+      } else {
+        countEl.setText(countParts.join(', '));
+      }
     }
 
     const statusEl = right.createDiv({ cls: `hc-lecture-status hc-lecture-status--${lec.status} hc-status-clickable` });
