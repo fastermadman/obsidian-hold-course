@@ -9816,7 +9816,8 @@ class HoldCourseView extends ItemView {
       const shown = overdue.slice(0, 5);
       for (const a of shown) {
         const info = getDueInfo(a.dueDate);
-        const row = overdueCol.createDiv('hc-today-row');
+        const row = overdueCol.createDiv('hc-today-row hc-today-row--clickable');
+        row.addEventListener('click', () => this.navigate('assignment', a.classId, a.lectureId || null, a.id));
         addTodayMarker(row, info);
         row.createSpan({ cls: 'hc-today-title', text: a.title });
         const dateEl = row.createSpan({ cls: 'hc-today-date', text: formatDate(a.dueDate) });
@@ -9834,7 +9835,8 @@ class HoldCourseView extends ItemView {
     if (dueToday.length) {
       for (const a of dueToday) {
         const info = getDueInfo(a.dueDate);
-        const row = leftCol.createDiv('hc-today-row');
+        const row = leftCol.createDiv('hc-today-row hc-today-row--clickable');
+        row.addEventListener('click', () => this.navigate('assignment', a.classId, a.lectureId || null, a.id));
         addTodayMarker(row, info);
         row.createSpan({ cls: 'hc-today-title', text: a.title });
       }
@@ -9849,7 +9851,8 @@ class HoldCourseView extends ItemView {
     if (comingUp.length) {
       for (const a of comingUp) {
         const info = getDueInfo(a.dueDate);
-        const row = rightCol.createDiv('hc-today-row');
+        const row = rightCol.createDiv('hc-today-row hc-today-row--clickable');
+        row.addEventListener('click', () => this.navigate('assignment', a.classId, a.lectureId || null, a.id));
         addTodayMarker(row, info);
         row.createSpan({ cls: 'hc-today-title', text: a.title });
         const dateEl = row.createSpan({ cls: 'hc-today-date', text: formatDate(a.dueDate) });
