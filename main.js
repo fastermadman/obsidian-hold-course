@@ -5231,7 +5231,7 @@ function renderAgenda(el, plugin, dateISO) {
 
   if (ag.overdue.length) {
     const sec = root.createDiv('hc-today-section');
-    sec.createDiv({ cls: 'hc-today-section-label', text: 'Overdue' });
+    addStatusIcon(sec.createDiv({ cls: 'hc-today-section-label', text: 'Overdue' }), 'overdue');
     for (const item of ag.overdue) {
       renderTodayItem(sec, item, open, { note: `due ${formatDate(item.assignment.dueDate)}`, subline: agendaSubline(item) });
     }
@@ -13520,7 +13520,8 @@ class HoldCourseView extends ItemView {
         : item.kind === 'exam' ? getExamType(item.exam)
         : (item.assignment.type || 'Assignment');
       info.createSpan({ cls: 'hc-cal-popover-kind',  text: kindText });
-      info.createDiv({  cls: 'hc-cal-popover-title', text: item.title });
+      const popTitle = info.createDiv({  cls: 'hc-cal-popover-title', text: item.title });
+      if (overdue) addStatusIcon(popTitle, 'overdue');
 
       // §1.3 merged time — a lecture that matched its class's meeting schedule.
       // 1.14.0: and an assignment's due time or an exam's times.
@@ -18304,10 +18305,10 @@ class HoldCourseTodayView extends ItemView {
     for (const item of allDayMeetings) renderTodayItem(section, item, open);
 
     if (showBandLabels) {
-      section.createDiv({
+      addStatusIcon(section.createDiv({
         cls: 'hc-today-band-label',
         text: label === 'Today' ? 'Due today' : 'Due tomorrow',
-      });
+      }), label === 'Today' ? 'today' : 'soon');
     }
     for (const item of dueItems) renderTodayItem(section, item, open);
     for (const item of timed)    renderTodayItem(section, item, open);
