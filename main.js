@@ -536,10 +536,10 @@ function buildSearchItems(data, currentSemId) {
 
 // The small line under a result: what it is, its class, its semester, and a
 // date when it has one.
-function searchItemMeta(item) {
+function searchItemMeta(item, iconShown = false) {
   const kindLabel = { class: 'Class', lecture: 'Lecture', exam: 'Exam', resource: 'Library', group: 'Group' }[item.kind]
     || (item.assignment && item.assignment.type) || 'Assignment';
-  const parts = [kindLabel];
+  const parts = iconShown ? [] : [kindLabel];
   if (item.cls && item.kind !== 'class' && item.kind !== 'resource') parts.push(classLabel(item.cls));
   if (item.prof) parts.push(item.prof);
   if (item.sem) parts.push(item.sem.name);
@@ -2769,6 +2769,25 @@ const ASSIGNMENT_TYPE_ICONS = {
   Other: 'more-horizontal',
 };
 
+// One place for "which icon stands for this item's kind": lectures use
+// Lucide's presentation (graduation-cap is Hold Course's own Obsidian icon),
+// assignments their type's icon. Exams, meetings and custom types have none
+// and keep their text. Used wherever a kind/type word could become an icon.
+function itemKindIcon(item) {
+  if (item.kind === 'lecture') return { icon: 'presentation', label: 'Lecture' };
+  if (item.kind === 'assignment' && ASSIGNMENT_TYPE_ICONS[item.assignment.type]) {
+    return { icon: ASSIGNMENT_TYPE_ICONS[item.assignment.type], label: item.assignment.type };
+  }
+  return null;
+}
+
+// Puts the icon into el (label kept as tooltip and aria-label).
+function setKindIcon(el, k) {
+  el.setAttribute('aria-label', k.label);
+  el.setAttribute('title', k.label);
+  setIcon(el, k.icon);
+}
+
 function typeIconsOn(settings) {
   return !!(settings && (settings.showTypeIcons || settings.einkMode));
 }
@@ -4771,16 +4790,12 @@ function renderTodayItem(container, item, onClick, opts = {}) {
   if (isDone) titleEl.style.textDecoration = 'line-through';
 
   const meta = pill.createDiv({ cls: 'hc-today-item-meta' });
-  const typeIcon = item.kind === 'assignment' && typeIconsOn(opts.settings)
-    ? ASSIGNMENT_TYPE_ICONS[item.assignment.type] : null;
+  const typeIcon = typeIconsOn(opts.settings) ? itemKindIcon(item) : null;
   if (typeIcon) {
     // Icons on: the type word becomes an icon after the first "·".
     const time = formatItemTime(itemTimes(item));
     meta.createSpan({ text: classLabel(item.cls) + ' ·' });
-    const iconEl = meta.createSpan({ cls: 'hc-today-type-icon' });
-    iconEl.setAttribute('aria-label', item.assignment.type);
-    iconEl.setAttribute('title', item.assignment.type);
-    setIcon(iconEl, typeIcon);
+    setKindIcon(meta.createSpan({ cls: 'hc-today-type-icon' }), typeIcon);
     const rest = [time, opts.note].filter(Boolean).join(' · ');
     if (rest) meta.createSpan({ text: '· ' + rest });
   } else {
@@ -5842,7 +5857,7 @@ class HoldCoursePlugin extends Plugin {
     const view = leaf && leaf.view instanceof HoldCourseView ? leaf.view : null;
     const sem = view ? view._getViewedSemester() : this.getCurrentSemester();
     const items = buildSearchItems(this.data, sem ? sem.id : null);
-    new SearchSuggestModal(this.app, items, item => this.openSearchResult(item)).open();
+    new SearchSuggestModal(this.app, items, item => this.openSearchResult(item), this.data.settings).open();
   }
 
   // Opens a search result in the main tab. An item in another semester passes
@@ -13550,7 +13565,10 @@ class HoldCourseView extends ItemView {
         : item.kind === 'meeting' ? 'Meeting'
         : item.kind === 'exam' ? getExamType(item.exam)
         : (item.assignment.type || 'Assignment');
-      info.createSpan({ cls: 'hc-cal-popover-kind',  text: kindText });
+      const kindEl = info.createSpan({ cls: 'hc-cal-popover-kind' });
+      const kindIcon = typeIconsOn(this.plugin.data.settings) ? itemKindIcon(item) : null;
+      if (kindIcon) { kindEl.addClass('hc-cal-popover-kind--icon'); setKindIcon(kindEl, kindIcon); }
+      else kindEl.setText(kindText);
       info.createDiv({  cls: 'hc-cal-popover-title', text: item.title });
 
       // §1.3 merged time — a lecture that matched its class's meeting schedule.
@@ -17683,8 +17701,9 @@ function searchItems(items, query, limit = 100) {
 }
 
 class SearchSuggestModal extends SuggestModal {
-  constructor(app, items, onChoose) {
+  constructor(app, items, onChoose, settings) {
     super(app);
+    this.settings = settings;
     this.items = items;
     this.onChoose = onChoose;
     this.limit = 100;
@@ -17702,7 +17721,16 @@ class SearchSuggestModal extends SuggestModal {
     const len = result.item.title.length;
     const inTitle = (result.match.matches || []).filter(([s, e]) => e <= len);
     renderMatches(titleEl, result.item.title, inTitle);
-    el.createDiv({ cls: 'hc-search-meta', text: searchItemMeta(result.item) });
+    const kindIcon = typeIconsOn(this.settings) ? itemKindIcon(result.item) : null;
+    if (kindIcon) {
+      // Icon first, then the rest of the line (class · semester · date).
+      const metaEl = el.createDiv('hc-search-meta hc-search-meta--icon');
+      setKindIcon(metaEl.createSpan({ cls: 'hc-search-kind-icon' }), kindIcon);
+      const rest = searchItemMeta(result.item, true);
+      if (rest) metaEl.createSpan({ text: rest });
+    } else {
+      el.createDiv({ cls: 'hc-search-meta', text: searchItemMeta(result.item) });
+    }
   }
 
   onChooseSuggestion(result) { this.onChoose(result.item); }
