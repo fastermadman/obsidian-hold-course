@@ -10,6 +10,7 @@ const {
   Notice,
   Menu,
   setIcon,
+  getIconIds,
   FuzzySuggestModal,
   AbstractInputSuggest,
   MarkdownRenderChild,
@@ -2776,15 +2777,26 @@ const ASSIGNMENT_TYPE_ICONS = {
 // Lucide's presentation (graduation-cap is Hold Course's own Obsidian icon),
 // assignments their type's icon. Exams, meetings and custom types have none
 // and keep their text. Used wherever a kind/type word could become an icon.
-function itemKindIcon(item) {
+// Icon for an assignment type: built-ins have a fixed one; any other type is
+// the user's own, with a Lucide name from settings.customTypeIcons, else a
+// suggestion for common names, else a plain tag.
+const CUSTOM_TYPE_ICON_SUGGESTIONS = { preparation: 'clipboard-list', lab: 'flask-conical', presentation: 'presentation' };
+function typeIconName(type, settings) {
+  if (!type) return null;
+  if (ASSIGNMENT_TYPE_ICONS[type]) return ASSIGNMENT_TYPE_ICONS[type];
+  const own = settings && settings.customTypeIcons && settings.customTypeIcons[type];
+  return own || CUSTOM_TYPE_ICON_SUGGESTIONS[String(type).toLowerCase()] || 'tag';
+}
+
+function itemKindIcon(item, settings) {
   if (item.kind === 'lecture') return { icon: 'presentation', label: 'Lecture' };
   if (item.kind === 'meeting') return { icon: MEETING_ICON, label: 'Meeting' };
   if (item.kind === 'exam') {
     const t = getExamType(item.exam);
     return EXAM_TYPE_ICONS[t] ? { icon: EXAM_TYPE_ICONS[t], label: t } : null;
   }
-  if (item.kind === 'assignment' && ASSIGNMENT_TYPE_ICONS[item.assignment.type]) {
-    return { icon: ASSIGNMENT_TYPE_ICONS[item.assignment.type], label: item.assignment.type };
+  if (item.kind === 'assignment' && item.assignment.type) {
+    return { icon: typeIconName(item.assignment.type, settings), label: item.assignment.type };
   }
   return null;
 }
@@ -2803,7 +2815,7 @@ function typeIconsOn(settings) {
 // Fills a type pill with the type's icon (label kept as tooltip and
 // aria-label) or with its name when icons are off or the type is custom.
 function fillTypePill(pill, type, settings) {
-  const icon = typeIconsOn(settings) ? ASSIGNMENT_TYPE_ICONS[type] : null;
+  const icon = typeIconsOn(settings) ? typeIconName(type, settings) : null;
   if (!icon) { pill.setText(type); return; }
   pill.addClass('hc-assign-pill--icon');
   pill.setAttribute('aria-label', type);
@@ -4798,7 +4810,7 @@ function renderTodayItem(container, item, onClick, opts = {}) {
   if (isDone) titleEl.style.textDecoration = 'line-through';
 
   const meta = pill.createDiv({ cls: 'hc-today-item-meta' });
-  const typeIcon = typeIconsOn(opts.settings) ? itemKindIcon(item) : null;
+  const typeIcon = typeIconsOn(opts.settings) ? itemKindIcon(item, opts.settings) : null;
   if (typeIcon) {
     // Icons on: the type word becomes an icon after the first "·".
     const time = formatItemTime(itemTimes(item));
@@ -7435,6 +7447,8 @@ class HoldCoursePlugin extends Plugin {
     if (i === -1) return 0;
     list[i] = newName;
     this.data.settings.customTypes = list;
+    const icons = this.data.settings.customTypeIcons;
+    if (icons && icons[oldName]) { icons[newName] = icons[oldName]; delete icons[oldName]; }
     let n = 0;
     this._forEachAssignment(a => { if (a.type === oldName) { a.type = newName; n++; } });
     this._forEachSeries(s => { if (s.type === oldName) s.type = newName; }); // 1.16.0
@@ -7446,6 +7460,7 @@ class HoldCoursePlugin extends Plugin {
   // Removes the type; assignments using it become Other. Returns the count.
   deleteCustomType(name) {
     this.data.settings.customTypes = getCustomTypes(this).filter(t => t !== name);
+    if (this.data.settings.customTypeIcons) delete this.data.settings.customTypeIcons[name];
     let n = 0;
     this._forEachAssignment(a => { if (a.type === name) { a.type = 'Other'; n++; } });
     this._forEachSeries(s => { if (s.type === name) s.type = 'Other'; }); // 1.16.0
@@ -8521,6 +8536,22 @@ class HoldCourseSettingTab extends PluginSettingTab {
       new Setting(containerEl)
         .setName(type)
         .setDesc(`${n} assignment${n === 1 ? '' : 's'}`)
+        .addText(t => {
+          // Lucide icon name (lucide.dev), shown when icons are on. Empty = default.
+          t.setPlaceholder(typeIconName(type, null)).setValue((plugin.data.settings.customTypeIcons || {})[type] || '');
+          t.inputEl.style.width = '130px';
+          t.inputEl.setAttribute('aria-label', 'Icon name (Lucide)');
+          t.onChange(async (v) => {
+            v = v.trim();
+            const ok = !v || getIconIds().includes(v) || getIconIds().includes('lucide-' + v);
+            t.inputEl.style.borderColor = ok ? '' : 'var(--text-error)';
+            if (!ok) return;
+            const icons = plugin.data.settings.customTypeIcons || (plugin.data.settings.customTypeIcons = {});
+            if (v) icons[type] = v.replace(/^lucide-/, ''); else delete icons[type];
+            await plugin.save();
+            plugin.refreshMainView();
+          });
+        })
         .addExtraButton(b => b.setIcon('pencil').setTooltip('Rename').onClick(() => {
           new AssignmentTypeNameModal(this.app, {
             title: 'Rename type',
@@ -13574,7 +13605,7 @@ class HoldCourseView extends ItemView {
         : item.kind === 'exam' ? getExamType(item.exam)
         : (item.assignment.type || 'Assignment');
       const kindEl = info.createSpan({ cls: 'hc-cal-popover-kind' });
-      const kindIcon = typeIconsOn(this.plugin.data.settings) ? itemKindIcon(item) : null;
+      const kindIcon = typeIconsOn(this.plugin.data.settings) ? itemKindIcon(item, this.plugin.data.settings) : null;
       if (kindIcon) { kindEl.addClass('hc-cal-popover-kind--icon'); setKindIcon(kindEl, kindIcon); }
       else kindEl.setText(kindText);
       info.createDiv({  cls: 'hc-cal-popover-title', text: item.title });
@@ -17729,7 +17760,7 @@ class SearchSuggestModal extends SuggestModal {
     const len = result.item.title.length;
     const inTitle = (result.match.matches || []).filter(([s, e]) => e <= len);
     renderMatches(titleEl, result.item.title, inTitle);
-    const kindIcon = typeIconsOn(this.settings) ? itemKindIcon(result.item) : null;
+    const kindIcon = typeIconsOn(this.settings) ? itemKindIcon(result.item, this.settings) : null;
     if (kindIcon) {
       // Icon first, then the rest of the line (class · semester · date).
       const metaEl = el.createDiv('hc-search-meta hc-search-meta--icon');
