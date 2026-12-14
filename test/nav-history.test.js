@@ -267,3 +267,55 @@ test('restoring into another class re-scopes the Library filter', () => {
   view._restore({ screen: 'class', classId: 'c2', tab: 'Library' });
   assert.equal(view.libraryFilterClassId, 'c2');
 });
+
+// #154 — the back button is Obsidian's own Back; chevrons leave no entries.
+test('prev/next chevrons (record:false) leave no history entry: one Back returns to the list', () => {
+  const view = makeView();
+  const leaf = view.leaf;
+  view.navigate('assignments');
+  view.navigate('assignment', 'c1', null, 'a1');
+  for (const id of ['a2', 'a3', 'a4', 'a5']) view.navigate('assignment', 'c1', null, id, null, null, null, { record: false });
+  assert.deepEqual(screensIn(leaf), ['dashboard', 'assignments']);
+
+  view._goBack();
+  assert.equal(view.screen, 'assignments', 'one press from item 5 lands on the list');
+});
+
+test('_goBack() uses the leaf history and the label names where it lands', () => {
+  const view = makeView();
+  view.navigate('class', 'c1');
+  view.navigate('lecture', 'c1', 'l1');
+  view.navigate('assignment', 'c1', 'l1', 'a1');
+  assert.equal(view._historyBackEntry().state.state.screen, 'lecture');
+  view._goBack();
+  assert.equal(view.screen, 'lecture');
+  view.leaf.history.forward();
+  assert.equal(view.screen, 'assignment');
+});
+
+test('_goBack() falls back to the origin jump when there is no history to go back to', () => {
+  const view = makeView();
+  view.navigate('assignments');
+  view.navigate('assignment', 'c1', null, 'a1');
+  view.leaf.history.backHistory = []; // e.g. fresh after a restart
+  assert.equal(view._historyBackEntry(), null);
+  view._goBack();
+  assert.equal(view.screen, 'assignments');
+
+  const bare = makeView();
+  bare.leaf = { }; // an Obsidian without history.back()
+  bare.navigate('assignments');
+  assert.equal(bare._historyBackEntry(), null);
+});
+
+test('origin jump across a class change keeps the viewed semester (F2)', () => {
+  const view = makeView();
+  view.navigate('class', 'cA', null, null, null, null, 'semOld');
+  view.navigate('resource', 'cA', null, null, null, 'r1');
+  // cross-class reference, as the resource screen passes viewedSemesterId along
+  view.navigate('assignment', 'cB', null, 'a9', null, null, view.viewedSemesterId);
+  view._navigateToOrigin();
+  assert.equal(view.screen, 'resource');
+  assert.equal(view.currentClassId, 'cA');
+  assert.equal(view.viewedSemesterId, 'semOld');
+});

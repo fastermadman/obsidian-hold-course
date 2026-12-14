@@ -2608,13 +2608,16 @@ class HoldCourseView extends ItemView {
   async onOpen() { this.render(); }
   async onClose() { this._closeSemDrop(); this._closeCalPopover(); }
 
-  navigate(screen, classId = null, lectureId = null, assignmentId = null, examId = null, resourceId = null, semesterId = null) {
+  // opts.record === false: move without leaving a history entry. Used by the
+  // prev/next chevrons (#154), so stepping through a list of items is still ONE
+  // Back press from the list you opened them from, not one per item.
+  navigate(screen, classId = null, lectureId = null, assignmentId = null, examId = null, resourceId = null, semesterId = null, opts = null) {
     // Record where we're leaving BEFORE any state changes: Obsidian's leaf
     // history stores the OUTGOING state, and reads it off this view's
     // getState()/getEphemeralState() at exactly this moment. Skipped when the
     // destination is where we already are, so re-clicking the current screen
     // doesn't leave behind a back press that visibly does nothing.
-    if (!this._identityEqual(this._identity(), {
+    if (!(opts && opts.record === false) && !this._identityEqual(this._identity(), {
       screen, classId, lectureId, assignmentId, examId, resourceId,
     }, false)) this._recordHistory();
 
@@ -3153,8 +3156,9 @@ class HoldCourseView extends ItemView {
     const backBtn = subheader.createEl('button', { cls: 'hc-btn hc-nav-back-btn' });
     const backIcon = backBtn.createSpan({ cls: 'hc-btn-icon' });
     setIcon(backIcon, 'arrow-left');
-    backBtn.createSpan({ text: this._originLabel(this.origin) });
-    backBtn.addEventListener('click', () => this._navigateToOrigin());
+    const backEntry = this._historyBackEntry();
+    backBtn.createSpan({ text: this._originLabel((backEntry && backEntry.state && backEntry.state.state) || this.origin) });
+    backBtn.addEventListener('click', () => this._goBack());
 
     const seq = this._originSequence();
     if (!seq) return;
@@ -3167,15 +3171,32 @@ class HoldCourseView extends ItemView {
     setIcon(prevBtn, 'chevron-left');
     prevBtn.disabled = !prevItem;
     prevBtn.addEventListener('click', () => {
-      if (prevItem) this.navigate(prevItem.screen, prevItem.classId, prevItem.lectureId || null, prevItem.assignmentId || null, prevItem.examId || null, prevItem.resourceId || null);
+      if (prevItem) this.navigate(prevItem.screen, prevItem.classId, prevItem.lectureId || null, prevItem.assignmentId || null, prevItem.examId || null, prevItem.resourceId || null, null, { record: false });
     });
     navEl.createSpan({ cls: 'hc-detail-nav-pos', text: `${index + 1} / ${items.length}` });
     const nextBtn = navEl.createEl('button', { cls: 'hc-detail-nav-btn' });
     setIcon(nextBtn, 'chevron-right');
     nextBtn.disabled = !nextItem;
     nextBtn.addEventListener('click', () => {
-      if (nextItem) this.navigate(nextItem.screen, nextItem.classId, nextItem.lectureId || null, nextItem.assignmentId || null, nextItem.examId || null, nextItem.resourceId || null);
+      if (nextItem) this.navigate(nextItem.screen, nextItem.classId, nextItem.lectureId || null, nextItem.assignmentId || null, nextItem.examId || null, nextItem.resourceId || null, null, { record: false });
     });
+  }
+
+  // #154: the subheader's back button is Obsidian's own Back (the same entry
+  // the pane arrow and the swipe use), labelled with where that lands. Falls
+  // back to the named-origin jump when there is nothing in the history to go
+  // back to (fresh after a restart) or Obsidian's history API is missing.
+  // backHistory is not in obsidian.d.ts: feature-detected like recordHistory.
+  _historyBackEntry() {
+    const h = this.leaf && this.leaf.history;
+    const stack = h && h.backHistory;
+    if (!h || typeof h.back !== 'function' || !Array.isArray(stack) || !stack.length) return null;
+    return stack[stack.length - 1];
+  }
+
+  _goBack() {
+    if (this._historyBackEntry()) this.leaf.history.back();
+    else this._navigateToOrigin();
   }
 
   // Restores the tab BEFORE navigate() so the class-unchanged branch of
@@ -3187,7 +3208,7 @@ class HoldCourseView extends ItemView {
     const o = this.origin;
     if (o.screen === 'today') { this.navigate('dashboard'); return; }
     if (o.tab) this.currentTab = o.tab;
-    this.navigate(o.screen, o.classId || null, o.lectureId || null, o.assignmentId || null, o.examId || null, o.resourceId || null);
+    this.navigate(o.screen, o.classId || null, o.lectureId || null, o.assignmentId || null, o.examId || null, o.resourceId || null, o.classId ? this.viewedSemesterId : null);
     // navigate() lands the destination at scrollTop 0 — override with the
     // offset captured when this origin was set, same clamp render()'s own
     // restore uses.
