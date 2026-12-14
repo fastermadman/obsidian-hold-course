@@ -3395,6 +3395,20 @@ body.is-mobile .hc-cal-nav-title {
   gap: 2px;
 }
 
+.hc-today-pill--typed { position: relative; }
+
+.hc-today-pill--typed .hc-today-item-meta { padding-right: 18px; }
+
+.hc-today-type-icon {
+  position: absolute;
+  right: 6px;
+  bottom: 5px;
+  display: flex;
+  opacity: 0.75;
+}
+
+.hc-today-type-icon svg { width: 12px; height: 12px; }
+
 .hc-today-pill--lecture {
   border-radius: 20px;
   padding: 6px 10px;

@@ -4785,6 +4785,19 @@ function renderTodayItem(container, item, onClick, opts = {}) {
     renderTermWindowFlag(meta, item.exam.dueDate, item.cls, isDone);
   }
 
+  // Type icon in the pill's bottom-right corner (same setting as the type
+  // pills), so it stays clear of the title and meta text.
+  if (item.kind === 'assignment' && typeIconsOn(opts.settings)) {
+    const icon = ASSIGNMENT_TYPE_ICONS[item.assignment.type];
+    if (icon) {
+      pill.addClass('hc-today-pill--typed');
+      const iconEl = pill.createDiv({ cls: 'hc-today-type-icon' });
+      iconEl.setAttribute('aria-label', item.assignment.type);
+      iconEl.setAttribute('title', item.assignment.type);
+      setIcon(iconEl, icon);
+    }
+  }
+
   if (opts.subline) row.createDiv({ cls: 'hc-agenda-subline', text: opts.subline });
 
   row.addEventListener('click', () => onClick(item));
@@ -5232,7 +5245,7 @@ function renderAgenda(el, plugin, dateISO) {
     const sec = root.createDiv('hc-today-section');
     sec.createDiv({ cls: 'hc-today-section-label', text: 'Overdue' });
     for (const item of ag.overdue) {
-      renderTodayItem(sec, item, open, { note: `due ${formatDate(item.assignment.dueDate)}`, subline: agendaSubline(item) });
+      renderTodayItem(sec, item, open, { note: `due ${formatDate(item.assignment.dueDate)}`, subline: agendaSubline(item), settings: plugin.data.settings });
     }
   }
 
@@ -5242,7 +5255,7 @@ function renderAgenda(el, plugin, dateISO) {
     sec.createDiv({ cls: 'hc-today-empty-msg', text: 'Nothing scheduled.' });
     return;
   }
-  for (const item of ag.items) renderTodayItem(sec, item, open, { subline: agendaSubline(item) });
+  for (const item of ag.items) renderTodayItem(sec, item, open, { subline: agendaSubline(item), settings: plugin.data.settings });
 }
 
 // The snapshot command's Markdown. Plain bullets, not checkboxes, so the
@@ -18309,8 +18322,9 @@ class HoldCourseTodayView extends ItemView {
         text: label === 'Today' ? 'Due today' : 'Due tomorrow',
       });
     }
-    for (const item of dueItems) renderTodayItem(section, item, open);
-    for (const item of timed)    renderTodayItem(section, item, open);
+    const opts = { settings: this.plugin.data.settings };
+    for (const item of dueItems) renderTodayItem(section, item, open, opts);
+    for (const item of timed)    renderTodayItem(section, item, open, opts);
   }
 }
 
