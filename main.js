@@ -2788,6 +2788,9 @@ function isOutsideClassWindow(dueDate, cls) {
 // Assignment-type icons (Lucide, via Obsidian's setIcon). Off by default;
 // follows grayscale display mode when that is on, because colour is not
 // there to tell the types apart. Custom types have no icon and keep text.
+const EXAM_TYPE_ICONS = { Exam: 'file-check', Midterm: 'file-check', Final: 'file-check', Quiz: 'circle-help' };
+const MEETING_ICON = 'users';
+
 const ASSIGNMENT_TYPE_ICONS = {
   Reading: 'book-open',
   Writing: 'pencil',
@@ -2802,6 +2805,11 @@ const ASSIGNMENT_TYPE_ICONS = {
 // and keep their text. Used wherever a kind/type word could become an icon.
 function itemKindIcon(item) {
   if (item.kind === 'lecture') return { icon: 'presentation', label: 'Lecture' };
+  if (item.kind === 'meeting') return { icon: MEETING_ICON, label: 'Meeting' };
+  if (item.kind === 'exam') {
+    const t = getExamType(item.exam);
+    return EXAM_TYPE_ICONS[t] ? { icon: EXAM_TYPE_ICONS[t], label: t } : null;
+  }
   if (item.kind === 'assignment' && ASSIGNMENT_TYPE_ICONS[item.assignment.type]) {
     return { icon: ASSIGNMENT_TYPE_ICONS[item.assignment.type], label: item.assignment.type };
   }
@@ -4823,7 +4831,7 @@ function renderTodayItem(container, item, onClick, opts = {}) {
     const time = formatItemTime(itemTimes(item));
     meta.createSpan({ text: classLabel(item.cls) + ' ·' });
     setKindIcon(meta.createSpan({ cls: 'hc-today-type-icon' }), typeIcon);
-    const rest = [time, opts.note].filter(Boolean).join(' · ');
+    const rest = [time, item.kind === 'meeting' ? item.meeting.topic : '', opts.note].filter(Boolean).join(' · ');
     if (rest) meta.createSpan({ text: '· ' + rest });
   } else {
     meta.setText(itemMetaText(item) + (opts.note ? ' · ' + opts.note : ''));
