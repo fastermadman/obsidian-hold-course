@@ -2676,7 +2676,7 @@ function isEink() {
 // Status symbols: a shape per due urgency, so overdue/today/soon read without
 // colour (e-ink, grayscale phones). Opt-in via the `statusSymbols` setting,
 // mirrored on <body> as .hc-status-symbols like .hc-eink above.
-const URGENCY_ICON = { overdue: 'alert-triangle', today: 'circle-dot', soon: 'clock' };
+const URGENCY_ICON = { overdue: 'clock-alert', today: 'alarm-clock', soon: 'clock' };
 
 function addStatusIcon(el, urgency) {
   const icon = URGENCY_ICON[urgency];
@@ -7994,7 +7994,7 @@ class HoldCourseSettingTab extends PluginSettingTab {
 
     new Setting(containerEl)
       .setName('Status symbols')
-      .setDesc('Show a symbol next to due-date notes and in the Today overview rows: triangle for overdue, dotted circle for due today, clock for coming up. Works without colour, so it helps on e-ink and grayscale screens. Independent of Grayscale display mode.')
+      .setDesc('Show a symbol next to due-date notes and in the Today overview rows: clock with an exclamation mark for overdue, alarm clock for due today, clock for coming up. Works without colour, so it helps on e-ink and grayscale screens. Independent of Grayscale display mode.')
       .addToggle((toggle) => toggle
         .setValue(!!this.plugin.data.settings.statusSymbols)
         .onChange(async (value) => {
