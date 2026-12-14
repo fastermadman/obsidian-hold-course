@@ -536,10 +536,10 @@ function buildSearchItems(data, currentSemId) {
 
 // The small line under a result: what it is, its class, its semester, and a
 // date when it has one.
-function searchItemMeta(item) {
+function searchItemMeta(item, iconShown = false) {
   const kindLabel = { class: 'Class', lecture: 'Lecture', exam: 'Exam', resource: 'Library', group: 'Group' }[item.kind]
     || (item.assignment && item.assignment.type) || 'Assignment';
-  const parts = [kindLabel];
+  const parts = iconShown ? [] : [kindLabel];
   if (item.cls && item.kind !== 'class' && item.kind !== 'resource') parts.push(classLabel(item.cls));
   if (item.prof) parts.push(item.prof);
   if (item.sem) parts.push(item.sem.name);
@@ -2785,6 +2785,51 @@ function isOutsideClassWindow(dueDate, cls) {
   return dueDate < cls.startDate || dueDate > cls.endDate;
 }
 
+// Assignment-type icons (Lucide, via Obsidian's setIcon). Off by default;
+// follows grayscale display mode when that is on, because colour is not
+// there to tell the types apart. Custom types have no icon and keep text.
+const ASSIGNMENT_TYPE_ICONS = {
+  Reading: 'book-open',
+  Writing: 'pencil',
+  Project: 'layers',
+  Discussion: 'message-square',
+  Other: 'more-horizontal',
+};
+
+// One place for "which icon stands for this item's kind": lectures use
+// Lucide's presentation (graduation-cap is Hold Course's own Obsidian icon),
+// assignments their type's icon. Exams, meetings and custom types have none
+// and keep their text. Used wherever a kind/type word could become an icon.
+function itemKindIcon(item) {
+  if (item.kind === 'lecture') return { icon: 'presentation', label: 'Lecture' };
+  if (item.kind === 'assignment' && ASSIGNMENT_TYPE_ICONS[item.assignment.type]) {
+    return { icon: ASSIGNMENT_TYPE_ICONS[item.assignment.type], label: item.assignment.type };
+  }
+  return null;
+}
+
+// Puts the icon into el (label kept as tooltip and aria-label).
+function setKindIcon(el, k) {
+  el.setAttribute('aria-label', k.label);
+  el.setAttribute('title', k.label);
+  setIcon(el, k.icon);
+}
+
+function typeIconsOn(settings) {
+  return !!(settings && (settings.showTypeIcons || settings.einkMode));
+}
+
+// Fills a type pill with the type's icon (label kept as tooltip and
+// aria-label) or with its name when icons are off or the type is custom.
+function fillTypePill(pill, type, settings) {
+  const icon = typeIconsOn(settings) ? ASSIGNMENT_TYPE_ICONS[type] : null;
+  if (!icon) { pill.setText(type); return; }
+  pill.addClass('hc-assign-pill--icon');
+  pill.setAttribute('aria-label', type);
+  pill.setAttribute('title', type);
+  setIcon(pill, icon);
+}
+
 // Small standalone flag icon, rendered next to a title — deliberately NOT
 // merged into getDueInfo()'s due-note badge. That badge answers "how soon,"
 // this answers "does it even fit the term" — two different questions, kept
@@ -4772,7 +4817,17 @@ function renderTodayItem(container, item, onClick, opts = {}) {
   if (isDone) titleEl.style.textDecoration = 'line-through';
 
   const meta = pill.createDiv({ cls: 'hc-today-item-meta' });
-  meta.setText(itemMetaText(item) + (opts.note ? ' · ' + opts.note : ''));
+  const typeIcon = typeIconsOn(opts.settings) ? itemKindIcon(item) : null;
+  if (typeIcon) {
+    // Icons on: the type word becomes an icon after the first "·".
+    const time = formatItemTime(itemTimes(item));
+    meta.createSpan({ text: classLabel(item.cls) + ' ·' });
+    setKindIcon(meta.createSpan({ cls: 'hc-today-type-icon' }), typeIcon);
+    const rest = [time, opts.note].filter(Boolean).join(' · ');
+    if (rest) meta.createSpan({ text: '· ' + rest });
+  } else {
+    meta.setText(itemMetaText(item) + (opts.note ? ' · ' + opts.note : ''));
+  }
 
   // #24: term-window flag, missing from this view in the original sweep —
   // the pill layout doesn't use the hc-title-flag-row wrapper the other
@@ -5233,7 +5288,7 @@ function renderAgenda(el, plugin, dateISO) {
     const sec = root.createDiv('hc-today-section');
     addStatusIcon(sec.createDiv({ cls: 'hc-today-section-label', text: 'Overdue' }), 'overdue');
     for (const item of ag.overdue) {
-      renderTodayItem(sec, item, open, { note: `due ${formatDate(item.assignment.dueDate)}`, subline: agendaSubline(item) });
+      renderTodayItem(sec, item, open, { note: `due ${formatDate(item.assignment.dueDate)}`, subline: agendaSubline(item), settings: plugin.data.settings });
     }
   }
 
@@ -5243,7 +5298,7 @@ function renderAgenda(el, plugin, dateISO) {
     sec.createDiv({ cls: 'hc-today-empty-msg', text: 'Nothing scheduled.' });
     return;
   }
-  for (const item of ag.items) renderTodayItem(sec, item, open, { subline: agendaSubline(item) });
+  for (const item of ag.items) renderTodayItem(sec, item, open, { subline: agendaSubline(item), settings: plugin.data.settings });
 }
 
 // The snapshot command's Markdown. Plain bullets, not checkboxes, so the
@@ -5832,7 +5887,7 @@ class HoldCoursePlugin extends Plugin {
     const view = leaf && leaf.view instanceof HoldCourseView ? leaf.view : null;
     const sem = view ? view._getViewedSemester() : this.getCurrentSemester();
     const items = buildSearchItems(this.data, sem ? sem.id : null);
-    new SearchSuggestModal(this.app, items, item => this.openSearchResult(item)).open();
+    new SearchSuggestModal(this.app, items, item => this.openSearchResult(item), this.data.settings).open();
   }
 
   // Opens a search result in the main tab. An item in another semester passes
@@ -8000,6 +8055,18 @@ class HoldCourseSettingTab extends PluginSettingTab {
         .onChange(async (value) => {
           this.plugin.data.settings.statusSymbols = value;
           this.plugin.applyEinkClass();
+          await this.plugin.save();
+          this.plugin.refreshMainView();
+        }));
+
+    // Off by default; grayscale display mode shows icons regardless.
+    new Setting(containerEl)
+      .setName('Show icons on assignment types')
+      .setDesc('Shows an icon instead of the type name on assignment pills. Always on while grayscale display mode is on.')
+      .addToggle((toggle) => toggle
+        .setValue(!!this.plugin.data.settings.showTypeIcons)
+        .onChange(async (value) => {
+          this.plugin.data.settings.showTypeIcons = value;
           await this.plugin.save();
           this.plugin.refreshMainView();
         }));
@@ -10389,7 +10456,24 @@ class HoldCourseView extends ItemView {
     if (lecReadingCount > 0) countParts.push(`${lecReadingCount} ${lecReadingCount === 1 ? 'reading' : 'readings'}`);
     if (lecOtherCount > 0) countParts.push(`${lecOtherCount} ${lecOtherCount === 1 ? 'assignment' : 'assignments'}`);
     if (countParts.length > 0) {
-      right.createDiv({ cls: 'hc-lecture-assign-count', text: countParts.join(', ') });
+      const countEl = right.createDiv({ cls: 'hc-lecture-assign-count' });
+      if (typeIconsOn(this.plugin.data.settings)) {
+        // Icons on: icon + number per kind, e.g. book 3 · pencil 2.
+        const kinds = [
+          [lecReadingCount, 'Reading', 'reading', 'readings'],
+          [lecOtherCount, 'Writing', 'assignment', 'assignments'],
+        ].filter(k => k[0] > 0);
+        kinds.forEach(([n, iconType, one, many], idx) => {
+          if (idx > 0) countEl.createSpan({ text: ' · ' });
+          const part = countEl.createSpan({ cls: 'hc-lecture-count-part' });
+          part.setAttribute('aria-label', `${n} ${n === 1 ? one : many}`);
+          part.setAttribute('title', `${n} ${n === 1 ? one : many}`);
+          setIcon(part.createSpan({ cls: 'hc-lecture-count-icon' }), ASSIGNMENT_TYPE_ICONS[iconType]);
+          part.createSpan({ text: String(n) });
+        });
+      } else {
+        countEl.setText(countParts.join(', '));
+      }
     }
 
     const statusEl = right.createDiv({ cls: `hc-lecture-status hc-lecture-status--${lec.status} hc-status-clickable` });
@@ -10562,7 +10646,9 @@ class HoldCourseView extends ItemView {
 
     // Vault link section
     content.createDiv({ cls: 'hc-lecture-section-label', text: 'Lecture Notes' });
-    const vaultLinkSection = content.createDiv('hc-assign-note-section');
+    // hc-lecture-main-note: the extra notes always follow, so this field sits
+    // close above them (a class, not :has(), per the Obsidian review lint).
+    const vaultLinkSection = content.createDiv('hc-assign-note-section hc-lecture-main-note');
 
     // 1.14.0: Create note makes one from the lecture template, linked and opened.
     const createLectureNote = (onLinked) => this.plugin.createAndLinkNote('lecture', cls, lec, num, onLinked);
@@ -10675,7 +10761,7 @@ class HoldCourseView extends ItemView {
       const aRow = container.createDiv('hc-lecture-assign-row hc-lecture-assign-row--clickable');
       aRow.addEventListener('click', () => this.navigate('assignment', cls.id, lec.id, a.id));
       if (a.type) {
-        aRow.createSpan({ cls: 'hc-assign-type-pill', text: a.type });
+        fillTypePill(aRow.createSpan({ cls: 'hc-assign-type-pill' }), a.type, this.plugin.data.settings);
       }
       const aInfo = aRow.createDiv('hc-lecture-assign-info');
       const aTitleRow = aInfo.createDiv('hc-title-flag-row');
@@ -10837,7 +10923,8 @@ class HoldCourseView extends ItemView {
     if (assignment.type === 'Writing') row.addClass('hc-assign-row--writing');
 
     // Left: type pill
-    const pill = row.createSpan({ cls: 'hc-assign-pill', text: assignment.type || 'Other' });
+    const pill = row.createSpan({ cls: 'hc-assign-pill' });
+    fillTypePill(pill, assignment.type || 'Other', this.plugin.data.settings);
     pill.style.color = pillText(typeStyle);
     pill.style.background = typeStyle.bg;
 
@@ -11200,7 +11287,8 @@ class HoldCourseView extends ItemView {
 
     // Type pill + title
     const titleRow = content.createDiv('hc-assign-detail-title-row');
-    const pill = titleRow.createSpan({ cls: 'hc-assign-pill hc-assign-pill--lg', text: assignment.type || 'Other' });
+    const pill = titleRow.createSpan({ cls: 'hc-assign-pill hc-assign-pill--lg' });
+    fillTypePill(pill, assignment.type || 'Other', this.plugin.data.settings);
     pill.style.color = pillText(typeStyle);
     pill.style.background = typeStyle.bg;
 
@@ -12563,7 +12651,8 @@ class HoldCourseView extends ItemView {
 
       // Type pill — same treatment as the card list it replaces.
       const pillCell = row.createDiv('hc-atable-typecell');
-      const pill = pillCell.createSpan({ cls: 'hc-assign-pill', text: a.type || 'Other' });
+      const pill = pillCell.createSpan({ cls: 'hc-assign-pill' });
+      fillTypePill(pill, a.type || 'Other', this.plugin.data.settings);
       pill.style.color = pillText(typeStyle);
       pill.style.background = typeStyle.bg;
 
@@ -13519,7 +13608,10 @@ class HoldCourseView extends ItemView {
         : item.kind === 'meeting' ? 'Meeting'
         : item.kind === 'exam' ? getExamType(item.exam)
         : (item.assignment.type || 'Assignment');
-      info.createSpan({ cls: 'hc-cal-popover-kind',  text: kindText });
+      const kindEl = info.createSpan({ cls: 'hc-cal-popover-kind' });
+      const kindIcon = typeIconsOn(this.plugin.data.settings) ? itemKindIcon(item) : null;
+      if (kindIcon) { kindEl.addClass('hc-cal-popover-kind--icon'); setKindIcon(kindEl, kindIcon); }
+      else kindEl.setText(kindText);
       const popTitle = info.createDiv({  cls: 'hc-cal-popover-title', text: item.title });
       if (overdue) addStatusIcon(popTitle, 'overdue');
 
@@ -17653,8 +17745,9 @@ function searchItems(items, query, limit = 100) {
 }
 
 class SearchSuggestModal extends SuggestModal {
-  constructor(app, items, onChoose) {
+  constructor(app, items, onChoose, settings) {
     super(app);
+    this.settings = settings;
     this.items = items;
     this.onChoose = onChoose;
     this.limit = 100;
@@ -17672,7 +17765,16 @@ class SearchSuggestModal extends SuggestModal {
     const len = result.item.title.length;
     const inTitle = (result.match.matches || []).filter(([s, e]) => e <= len);
     renderMatches(titleEl, result.item.title, inTitle);
-    el.createDiv({ cls: 'hc-search-meta', text: searchItemMeta(result.item) });
+    const kindIcon = typeIconsOn(this.settings) ? itemKindIcon(result.item) : null;
+    if (kindIcon) {
+      // Icon first, then the rest of the line (class · semester · date).
+      const metaEl = el.createDiv('hc-search-meta hc-search-meta--icon');
+      setKindIcon(metaEl.createSpan({ cls: 'hc-search-kind-icon' }), kindIcon);
+      const rest = searchItemMeta(result.item, true);
+      if (rest) metaEl.createSpan({ text: rest });
+    } else {
+      el.createDiv({ cls: 'hc-search-meta', text: searchItemMeta(result.item) });
+    }
   }
 
   onChooseSuggestion(result) { this.onChoose(result.item); }
@@ -18310,8 +18412,9 @@ class HoldCourseTodayView extends ItemView {
         text: label === 'Today' ? 'Due today' : 'Due tomorrow',
       }), label === 'Today' ? 'today' : 'soon');
     }
-    for (const item of dueItems) renderTodayItem(section, item, open);
-    for (const item of timed)    renderTodayItem(section, item, open);
+    const opts = { settings: this.plugin.data.settings };
+    for (const item of dueItems) renderTodayItem(section, item, open, opts);
+    for (const item of timed)    renderTodayItem(section, item, open, opts);
   }
 }
 
