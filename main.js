@@ -350,6 +350,86 @@ function compareSemestersByTimeline(a, b, dir = 1) {
 // number never describes a coverage it does not have.
 const CURRENT_DATA_VERSION = 2;
 
+// ─── In-process API for ItsWiz (#84) ─────────────────────────────────────────
+// ItsWiz (viastudywiz-extension) syncs itslearning into this plugin through
+// `plugin.api.update(fn)` (fork-only; upstream's api.experimental has no guard) instead of rewriting data.json from outside. The
+// sync logic stays in ItsWiz; this side only enforces what an external writer
+// may change. Bump EXTERNAL_API_VERSION when update()'s contract changes, so
+// ItsWiz can refuse an older Hold Course.
+const EXTERNAL_API_VERSION = 1;
+
+// Fields an external writer may change on an object that already existed,
+// keyed by the array the object lives in. `vsw*` keys (the writer's own
+// stamps) are always allowed. Anything else — status pills, grades, notes,
+// contact fields, UI state — is the user's and is restored after the call.
+// Lecture time/location/instructor are itslearning facts per lecture (#41);
+// the writer only overwrites them while they still match its own vsw* stamp.
+const EXTERNAL_WRITABLE = {
+  semesters: ['classes', 'resources'],
+  classes: ['code', 'courseUrl', 'lectures', 'assignments', 'resources'],
+  lectures: ['title', 'date', 'description', 'vaultLink', 'meetingStartTime', 'meetingEndTime', 'location', 'professorName', 'assignments'],
+  assignments: ['title', 'type', 'dueDate', 'linkedBook'],
+  resources: ['vaultLink', 'classIds'],
+};
+
+function indexById(data) {
+  const byId = new Map();
+  const walk = (obj) => {
+    for (const [kind, value] of Object.entries(obj)) {
+      if (!Array.isArray(value)) continue;
+      for (const item of value) {
+        if (!item || typeof item !== 'object' || !item.id) continue;
+        byId.set(item.id, { item, kind });
+        walk(item);
+      }
+    }
+  };
+  walk(data);
+  return byId;
+}
+
+// Compares `after` (the writer's draft) against `before` by object id and
+// restores every change the writer doesn't own, in place. Returns what was
+// restored. Throws — and so nothing is saved — if the writer removed an object
+// it may not remove: only its own stamped objects, or ones whose note no longer
+// exists (dead links), may go.
+function guardExternalUpdate(before, after, fileExists) {
+  const restored = [];
+  const restore = (obj, key, oldObj, label) => {
+    if (key in oldObj) obj[key] = structuredClone(oldObj[key]);
+    else delete obj[key];
+    restored.push(label);
+  };
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+  for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
+    if (key === 'semesters' || same(before[key], after[key])) continue;
+    if (key === 'currentSemesterId' && !before.currentSemesterId) continue;
+    restore(after, key, before, key);
+  }
+
+  const afterById = indexById(after);
+  for (const [id, { item: old, kind }] of indexById(before)) {
+    const cur = afterById.get(id)?.item;
+    if (!cur) {
+      const stamped = Object.keys(old).some(k => k.startsWith('vsw'));
+      const link = old.vaultLink || old.linkedNote;
+      if (stamped || (link && !fileExists(link))) continue;
+      throw new Error(`Hold Course API: update() removed ${kind} "${old.title || id}", which it doesn't own`);
+    }
+    const writable = EXTERNAL_WRITABLE[kind] || [];
+    for (const key of new Set([...Object.keys(old), ...Object.keys(cur)])) {
+      if (key.startsWith('vsw') || writable.includes(key) || same(old[key], cur[key])) continue;
+      // Ticked off in the vault: the only status move the writer may make, and never back.
+      if (kind === 'assignments' && key === 'status' && old.status === 'not-started' && cur.status === 'done') continue;
+      // The writer may fill an empty linked note, or NFC-normalise one; a note the user picked stays.
+      if (kind === 'assignments' && key === 'linkedNote' && (!old.linkedNote || old.linkedNote.normalize('NFC') === cur.linkedNote)) continue;
+      restore(cur, key, old, `${kind} ${id}.${key}`);
+    }
+  }
+  return restored;
+}
+
 // A semester is hidden from the switcher when the key is present. Absent = visible,
 // same presence-based pattern as class `status`. Nothing is archived, frozen, or
 // made read-only — this governs one thing: whether the switcher draws it.
@@ -5299,7 +5379,19 @@ class HoldCoursePlugin extends Plugin {
     // EXPERIMENTAL: for companion plugins, reached as
     // app.plugins.plugins['hold-course'].api.experimental. May change or be
     // removed in any release; check `version` before relying on it.
-    this.api = { experimental: { version: 1, update: (mutate) => this._experimentalUpdate(mutate) } };
+    this.api = {
+      version: EXTERNAL_API_VERSION,
+      update: (mutate, opts) => this._externalUpdate(mutate, opts),
+      experimental: { version: 1, update: (mutate) => this._experimentalUpdate(mutate) },
+    };
+
+    // #63: data.json stamped newer than this build knows. Warn, still load.
+    if (typeof this.data.dataVersion === 'number' && this.data.dataVersion > CURRENT_DATA_VERSION) {
+      const msg = `Hold Course: data.json is version ${this.data.dataVersion}, but this build only knows ${CURRENT_DATA_VERSION}. `
+        + 'Update the plugin; some fields may not show correctly until you do.';
+      console.warn(msg);
+      new Notice(msg, 10000);
+    }
 
     // saveData directly rather than save() — no views exist yet at this point.
     if (changed) await this.saveData(this.data);
@@ -5671,24 +5763,62 @@ class HoldCoursePlugin extends Plugin {
   // overwrite whatever the new copy has saved since. (LiveAQuietLife, 2026-12-17)
   _experimentalUpdate(mutate) {
     if (typeof mutate !== 'function') return Promise.reject(new Error('Hold Course API: update() takes a function'));
+    return this._queueApi(() => this._experimentalApply(mutate));
+  }
+
+  // One API call at a time, held while the user is editing. `prepare` does any
+  // async lookups; if a dialog opened during it, wait and look up again, so
+  // there is no await between the last check and `apply`'s clone.
+  _queueApi(apply, prepare) {
     const gone = () => new Error('Hold Course API: Hold Course was unloaded; nothing was changed');
+    const busy = () => this._reloadBlocked() || this._reloading || this._saving > 0;
     const run = async () => {
-      if (this._unloaded) throw gone();
-      while (this._reloadBlocked() || this._reloading || this._saving > 0) {
-        await new Promise(r => window.setTimeout(r, 500));
+      for (;;) {
         if (this._unloaded) throw gone();
+        if (!busy()) {
+          if (!prepare) return apply();
+          const context = await prepare();
+          if (this._unloaded) throw gone();
+          if (!busy()) return apply(context);
+        }
+        await new Promise(r => window.setTimeout(r, 500));
       }
-      return this._experimentalApply(mutate);
     };
     const p = (this._apiQueue || Promise.resolve()).then(run);
     this._apiQueue = p.catch(() => {});
     return p;
   }
 
-  async _experimentalApply(mutate) {
+  // #84: the ItsWiz entry point. Same queue, save and rollback as the
+  // experimental call, plus the ownership guard. `{ userEdits: true }` skips
+  // the guard: it replays edits the user made in Hold Course on another device
+  // (ItsWiz' Boox merge), which may touch status, grades and notes.
+  _externalUpdate(mutate, { userEdits = false } = {}) {
+    if (typeof mutate !== 'function') return Promise.reject(new Error('Hold Course API: update() takes a function'));
+    const lookUpLinks = async () => {
+      const links = new Set();
+      for (const { item } of indexById(this.data).values()) {
+        if (item.vaultLink) links.add(item.vaultLink);
+        if (item.linkedNote) links.add(item.linkedNote);
+      }
+      return new Map(await Promise.all(
+        [...links].map(async p => [p, await this.app.vault.adapter.exists(p)])));
+    };
+    return this._queueApi(async (exists) => {
+      let restored = [];
+      const result = await this._experimentalApply(mutate, userEdits ? undefined : (draft) => {
+        restored = guardExternalUpdate(this.data, draft, p => exists.get(p) ?? true);
+        if (restored.length) console.warn('Hold Course API: restored fields the writer does not own:', restored);
+      });
+      return { result, restored };
+    }, lookUpLinks);
+  }
+
+  async _experimentalApply(mutate, guard) {
     const draft = structuredClone(this.data);
     const result = mutate(draft);
     if (result instanceof Promise) throw new Error('Hold Course API: update() takes a synchronous function');
+    if (guard) guard(draft);
     if (!draft || !Array.isArray(draft.semesters)) throw new Error('Hold Course API: update() left no semesters list');
     if (JSON.stringify(draft) !== JSON.stringify(this.data)) {
       const prev = this.data;
@@ -18477,5 +18607,8 @@ RecurringAssignmentModal.prototype._renderFooter = _renderFooter;
 // ─── Export ───────────────────────────────────────────────────────────────────
 
 module.exports = HoldCoursePlugin;
+// Test hooks (#82).
+module.exports.guardExternalUpdate = guardExternalUpdate;
+module.exports.EXTERNAL_API_VERSION = EXTERNAL_API_VERSION;
 
 /* nosourcemap */
