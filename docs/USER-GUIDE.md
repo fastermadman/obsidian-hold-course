@@ -927,6 +927,8 @@ This works on desktop and Android. It has no effect on iOS, which doesn't suppor
 
 **Time format** — **Auto** (the default) follows your system's region settings; or choose **12-hour** (2:30 PM) or **24-hour** (14:30). It sets how times are shown everywhere and how the time pickers work.
 
+**Hide empty weekends in calendar** — off by default. Leaves out Saturday and Sunday when there is nothing on them in the month or week shown.
+
 **Show icons on assignment types** — off by default. Shows an icon instead of the type name on assignment pills, and instead of the kind word for lectures, exams and meetings in the Today sidebar, the calendar popover and search. On a lecture row, the count becomes a book with the number of readings and a clipboard with the number of other assignments; the lecture's page shows each one's own type. Your own assignment types get a tag icon; under **Assignment types** in settings, each type has a field for another [Lucide](https://lucide.dev) icon name.
 
 **Open Today when Obsidian starts** — on by default. Turn it off to open the [Today sidebar](#hc-today-sidebar) only when you ask for it.

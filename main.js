@@ -4387,6 +4387,12 @@ function groupsForSemester(groups, sem, todayISO) {
 
 // The Calendar's month grid: 6 weeks from the Monday on or before the 1st.
 // month is 0-based, as calMonth is.
+// Weekday columns to draw, 0 = Mon … 6 = Sun. `busy[i]` says whether that
+// column has anything on it. Only empty Saturdays and Sundays are dropped.
+function calendarColumns(busy, hideEmptyWeekends) {
+  return [0, 1, 2, 3, 4, 5, 6].filter(i => i < 5 || !hideEmptyWeekends || busy[i]);
+}
+
 const MONTH_GRID_DAYS = 42;
 function monthGridStartISO(year, month) {
   const firstISO = makeISO(year, month + 1, 1);
@@ -8253,6 +8259,19 @@ class HoldCourseSettingTab extends PluginSettingTab {
           if (value) this.plugin.data.settings.dueTodayOrange = true;
           else delete this.plugin.data.settings.dueTodayOrange;
           this.plugin.applyEinkClass();
+          await this.plugin.save();
+          this.plugin.refreshMainView();
+        }));
+
+    new Setting(containerEl)
+      .setName('Hide empty weekends in calendar')
+      .setDesc('Leaves out Saturday and Sunday when there is nothing on them in the month or week shown. Off by default.')
+      .addToggle((toggle) => toggle
+        .setValue(!!this.plugin.data.settings.calendarHideEmptyWeekends)
+        .onChange(async (value) => {
+          // Presence-only: absent means off.
+          if (value) this.plugin.data.settings.calendarHideEmptyWeekends = true;
+          else delete this.plugin.data.settings.calendarHideEmptyWeekends;
           await this.plugin.save();
           this.plugin.refreshMainView();
         }));
@@ -13583,8 +13602,18 @@ class HoldCourseView extends ItemView {
 
     const grid = content.createDiv('hc-cal-grid');
 
-    for (const d of ['Mon','Tue','Wed','Thu','Fri','Sat','Sun']) {
-      grid.createDiv({ cls: 'hc-cal-day-header', text: d });
+    const dayItems = [];
+    for (let i = 0; i < MONTH_GRID_DAYS; i++) {
+      dayItems.push(this._applyCalKindFilter(getDayItems(this.plugin, sem, addDaysISO(gridStartISO, i), this.calFilterClassId)));
+    }
+    // A column runs through every row, so one Saturday item keeps Saturday all month.
+    const busy = [0, 1, 2, 3, 4, 5, 6].map(col => dayItems.some((items, i) => i % 7 === col && items.length > 0));
+    const columns = calendarColumns(busy, this.plugin.data.settings.calendarHideEmptyWeekends);
+    if (columns.length < 7) grid.style.gridTemplateColumns = `repeat(${columns.length}, 1fr)`;
+
+    const DAY_NAMES = ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
+    for (const col of columns) {
+      grid.createDiv({ cls: 'hc-cal-day-header', text: DAY_NAMES[col] });
     }
 
     for (let i = 0; i < MONTH_GRID_DAYS; i++) {
@@ -13592,7 +13621,8 @@ class HoldCourseView extends ItemView {
       const d = new Date(dateISO + 'T12:00:00');
       const inMonth = d.getMonth() === this.calMonth && d.getFullYear() === this.calYear;
       const isToday = dateISO === todayISO;
-      const items   = this._applyCalKindFilter(getDayItems(this.plugin, sem, dateISO, this.calFilterClassId));
+      const items   = dayItems[i];
+      if (!columns.includes(i % 7)) continue;
 
       const cell = grid.createDiv('hc-cal-cell');
       if (isToday)  cell.addClass('hc-cal-cell--today');
@@ -13652,8 +13682,12 @@ class HoldCourseView extends ItemView {
 
     const grid = content.createDiv('hc-cal-grid hc-cal-grid--week');
 
+    const dayItems = [0, 1, 2, 3, 4, 5, 6].map(i => this._applyCalKindFilter(getDayItems(this.plugin, sem, addDaysISO(this.calWeekStart, i), this.calFilterClassId)));
+    const columns = calendarColumns(dayItems.map(items => items.length > 0), this.plugin.data.settings.calendarHideEmptyWeekends);
+    if (columns.length < 7) grid.style.gridTemplateColumns = `repeat(${columns.length}, 1fr)`;
+
     // Header row
-    for (let i = 0; i < 7; i++) {
+    for (const i of columns) {
       const dateISO = addDaysISO(this.calWeekStart, i);
       const d = new Date(dateISO + 'T12:00:00');
       const isToday = dateISO === todayISO;
@@ -13664,10 +13698,10 @@ class HoldCourseView extends ItemView {
     }
 
     // Content row — cell click → popover (Option B)
-    for (let i = 0; i < 7; i++) {
+    for (const i of columns) {
       const dateISO = addDaysISO(this.calWeekStart, i);
       const isToday = dateISO === todayISO;
-      const items   = this._applyCalKindFilter(getDayItems(this.plugin, sem, dateISO, this.calFilterClassId));
+      const items   = dayItems[i];
 
       const cell = grid.createDiv('hc-cal-week-cell');
       if (isToday) cell.addClass('hc-cal-week-cell--today');
