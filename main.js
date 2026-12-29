@@ -4387,6 +4387,14 @@ function groupsForSemester(groups, sem, todayISO) {
 
 // The Calendar's month grid: 6 weeks from the Monday on or before the 1st.
 // month is 0-based, as calMonth is.
+// ISO 8601 week number: week 1 is the week with the year's first Thursday.
+// Counted in UTC, so daylight saving can't shift it.
+function getISOWeekNumber(dateISO) {
+  const d = new Date(dateISO + 'T00:00:00Z');
+  d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7) + 3); // that week's Thursday
+  return 1 + Math.floor((d - Date.UTC(d.getUTCFullYear(), 0, 1)) / (7 * 86400000));
+}
+
 const MONTH_GRID_DAYS = 42;
 function monthGridStartISO(year, month) {
   const firstISO = makeISO(year, month + 1, 1);
@@ -8253,6 +8261,19 @@ class HoldCourseSettingTab extends PluginSettingTab {
           if (value) this.plugin.data.settings.dueTodayOrange = true;
           else delete this.plugin.data.settings.dueTodayOrange;
           this.plugin.applyEinkClass();
+          await this.plugin.save();
+          this.plugin.refreshMainView();
+        }));
+
+    new Setting(containerEl)
+      .setName('Week numbers in calendar')
+      .setDesc('Shows ISO week numbers beside each row in Month view and after the dates in Week view. Off by default.')
+      .addToggle((toggle) => toggle
+        .setValue(!!this.plugin.data.settings.calendarWeekNumbers)
+        .onChange(async (value) => {
+          // Presence-only: absent means off.
+          if (value) this.plugin.data.settings.calendarWeekNumbers = true;
+          else delete this.plugin.data.settings.calendarWeekNumbers;
           await this.plugin.save();
           this.plugin.refreshMainView();
         }));
@@ -13497,7 +13518,8 @@ class HoldCourseView extends ItemView {
       const ws = new Date(this.calWeekStart + 'T12:00:00');
       const we = new Date(weekEndISO      + 'T12:00:00');
       const fmt = (d) => d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-      titleEl.setText(`${fmt(ws)} – ${fmt(we)}`);
+      const weekNum = this.plugin.data.settings.calendarWeekNumbers ? ` · Week ${getISOWeekNumber(this.calWeekStart)}` : '';
+      titleEl.setText(`${fmt(ws)} – ${fmt(we)}${weekNum}`);
       prevBtn.addEventListener('click', () => { this.calWeekStart = addDaysISO(this.calWeekStart, -7); this.render(); });
       nextBtn.addEventListener('click', () => { this.calWeekStart = addDaysISO(this.calWeekStart,  7); this.render(); });
       this._renderCalLegend(content, sem, this.calWeekStart, weekEndISO);
@@ -13583,6 +13605,11 @@ class HoldCourseView extends ItemView {
 
     const grid = content.createDiv('hc-cal-grid');
 
+    const weekNumbers = !!this.plugin.data.settings.calendarWeekNumbers;
+    if (weekNumbers) {
+      grid.style.gridTemplateColumns = 'auto repeat(7, 1fr)';
+      grid.createDiv('hc-cal-weeknum-header');
+    }
     for (const d of ['Mon','Tue','Wed','Thu','Fri','Sat','Sun']) {
       grid.createDiv({ cls: 'hc-cal-day-header', text: d });
     }
@@ -13594,6 +13621,8 @@ class HoldCourseView extends ItemView {
       const isToday = dateISO === todayISO;
       const items   = this._applyCalKindFilter(getDayItems(this.plugin, sem, dateISO, this.calFilterClassId));
 
+      // Each row starts on a Monday.
+      if (weekNumbers && i % 7 === 0) grid.createDiv({ cls: 'hc-cal-weeknum', text: String(getISOWeekNumber(dateISO)) });
       const cell = grid.createDiv('hc-cal-cell');
       if (isToday)  cell.addClass('hc-cal-cell--today');
       if (!inMonth) cell.addClass('hc-cal-cell--other-month');

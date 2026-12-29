@@ -2994,6 +2994,17 @@ body.is-mobile .hc-cal-nav-title {
 
 /* ── Month cells ─────────────────────────────────────────────────────────── */
 
+.hc-cal-weeknum-header { background: var(--background-secondary); }
+.hc-cal-weeknum {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 6px;
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+  background: var(--background-primary);
+}
+
 .hc-cal-cell {
   background: var(--background-primary);
   min-height: 82px;
